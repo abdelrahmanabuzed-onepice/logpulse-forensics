@@ -1,10 +1,10 @@
-"""Secret, credential, URL userinfo, and public IPv4 redaction engine."""
+"""Secret, credential, URL userinfo, and public IPv4/IPv6 redaction engine."""
 
 from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 # Explicit non-public / private / local IPv4 ranges preserved during redaction.
 # Any valid IPv4 address outside these ranges is treated as non-private/public
@@ -17,6 +17,17 @@ _PRIVATE_IPV4_NETWORKS = (
     ipaddress.IPv4Network("169.254.0.0/16"),
     ipaddress.IPv4Network("0.0.0.0/8"),
 )
+
+# Explicit non-public / private / local IPv6 ranges preserved during redaction.
+# IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) are evaluated against _PRIVATE_IPV4_NETWORKS.
+_PRIVATE_IPV6_NETWORKS = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+)
+
+_HEX_HEXTET_RE = re.compile(r"^[0-9a-fA-F]{1,4}$")
 
 _URL_USERINFO_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@?#]+)@"
@@ -66,6 +77,14 @@ _IPV4_RE = re.compile(
     r")(?![\d.])"
 )
 
+_BRACKETED_IPV6_RE = re.compile(
+    r"\[([0-9a-fA-F:.]*:[0-9a-fA-F:.]*)(?:%[A-Za-z0-9_.\-]+)?\]"
+)
+
+_UNBRACKETED_IPV6_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:\-])([A-Za-z0-9_.\-]*:[A-Za-z0-9_.:\-]*)(?![A-Za-z0-9_.:\-])"
+)
+
 
 def is_private_ipv4(ip_str: str) -> bool:
     """Return True if ip_str is a private, loopback, link-local, or unspecified IPv4."""
@@ -76,8 +95,79 @@ def is_private_ipv4(ip_str: str) -> bool:
     return any(addr in net for net in _PRIVATE_IPV4_NETWORKS)
 
 
+def is_private_ipv6(ip_str: str) -> bool:
+    """Return True if ip_str is loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10),
+    or an IPv4-mapped IPv6 whose embedded IPv4 is private.
+    """
+    candidate = ip_str.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        addr = ipaddress.IPv6Address(candidate)
+    except ValueError:
+        return False
+    if addr.ipv4_mapped is not None:
+        return is_private_ipv4(str(addr.ipv4_mapped))
+    return any(addr in net for net in _PRIVATE_IPV6_NETWORKS)
+
+
+def _split_ipv6_token(token: str) -> Optional[Tuple[str, str, str]]:
+    """Extract (prefix, ipv6_addr, suffix) from an unbracketed token if it contains a valid IPv6.
+
+    Handles host-prefixed forms like ``host:2001:4860:4860::8888`` while leaving
+    C++/namespace tokens like ``namespace::Class`` or ``ollama::llama`` untouched.
+    """
+    if token.count(":") < 2:
+        return None
+
+    suffix = ""
+    core = token
+    while core and (core.endswith(".") or (core.endswith(":") and not core.endswith("::"))):
+        suffix = core[-1] + suffix
+        core = core[:-1]
+
+    if core.count(":") < 2:
+        return None
+
+    try:
+        ipaddress.IPv6Address(core)
+        return "", core, suffix
+    except ValueError:
+        pass
+
+    prefix = ""
+    current = core
+    while ":" in current:
+        head, rest = current.split(":", 1)
+        if not head or rest.startswith(":") or _HEX_HEXTET_RE.fullmatch(head):
+            break
+        prefix = f"{prefix}{head}:"
+        current = rest
+        try:
+            ipaddress.IPv6Address(current)
+            return prefix, current, suffix
+        except ValueError:
+            continue
+
+    if ":" in current:
+        body, tail = current.rsplit(":", 1)
+        if body and not body.endswith(":"):
+            has_trailing_non_hex = bool(tail) and not _HEX_HEXTET_RE.fullmatch(tail) and not _IPV4_RE.fullmatch(tail)
+            has_port_after_embedded_v4 = bool(tail) and tail.isdigit() and "." in body
+            if has_trailing_non_hex or has_port_after_embedded_v4:
+                try:
+                    ipaddress.IPv6Address(body)
+                    return prefix, body, f":{tail}{suffix}"
+                except ValueError:
+                    pass
+
+    return None
+
+
 class Redactor:
-    """Idempotent scrubber for credentials, tokens, API keys, and public IPv4s."""
+    """Idempotent scrubber for credentials, tokens, API keys, and public IPv4/IPv6 addresses."""
 
     def __init__(self) -> None:
         self.stats: Dict[str, int] = {
@@ -88,7 +178,7 @@ class Redactor:
         }
 
     def redact(self, text: str) -> str:
-        """Scrub all sensitive tokens, secrets, URL userinfo, and public IPv4s."""
+        """Scrub all sensitive tokens, secrets, URL userinfo, and public IPv4/IPv6 addresses."""
         if not text:
             return text
 
@@ -147,6 +237,32 @@ class Redactor:
             return f"{prefix}[REDACTED-SECRET]"
 
         out = _KV_SECRET_RE.sub(_sub_kv, out)
+
+        def _sub_bracketed_ipv6(match: re.Match[str]) -> str:
+            candidate = match.group(1)
+            try:
+                ipaddress.IPv6Address(candidate)
+            except ValueError:
+                return match.group(0)
+            if is_private_ipv6(candidate):
+                return match.group(0)
+            self.stats["ip_redactions"] += 1
+            return "[REDACTED-IP]"
+
+        out = _BRACKETED_IPV6_RE.sub(_sub_bracketed_ipv6, out)
+
+        def _sub_unbracketed_ipv6(match: re.Match[str]) -> str:
+            token = match.group(1)
+            parsed = _split_ipv6_token(token)
+            if parsed is None:
+                return token
+            prefix, ipv6_addr, suffix = parsed
+            if is_private_ipv6(ipv6_addr):
+                return token
+            self.stats["ip_redactions"] += 1
+            return f"{prefix}[REDACTED-IP]{suffix}"
+
+        out = _UNBRACKETED_IPV6_RE.sub(_sub_unbracketed_ipv6, out)
 
         def _sub_ip(match: re.Match[str]) -> str:
             candidate = match.group(1)

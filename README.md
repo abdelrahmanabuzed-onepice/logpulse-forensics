@@ -17,7 +17,7 @@ Zero external runtime dependencies — pure Python 3.9+ standard library core wi
   - **Slow-Request Latency Outlier Detector** (`p95` and configurable `> threshold ms` outliers)
 - **Strict Privacy & Secret Scrubbing**
   - Automatically redacts passwords, bearer tokens, JWTs, API keys (`sk-...`, `ghp_...`, `AKIA...`, etc.), and URL userinfo (`scheme://user:pass@host`)
-  - Automatically redacts all non-private/public IPv4 addresses as `[REDACTED-IP]` while preserving private/loopback/link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `169.254.0.0/16`)
+  - Automatically redacts all non-private/public IPv4 and IPv6 addresses (including IPv4-mapped `::ffff:a.b.c.d`, bracketed, and host-prefixed IPv6) as `[REDACTED-IP]` while preserving private/loopback/link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `169.254.0.0/16`, `::1`, `fe80::/10`, `fc00::/7`)
 - **Forensic Outputs & Persistence**
   - `report.html` — Dark Obsidian & Gold forensic HTML report
   - `ai_prompt_bundle.md` — AI-ready root-cause prompt bundle safe to paste into any LLM

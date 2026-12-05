@@ -1,6 +1,6 @@
 # AI-Ready Root-Cause Forensic Bundle (`$run_id`)
 
-> **Privacy Notice:** All passwords, bearer tokens, API keys, URL userinfo (`scheme://user:pass@host`), and non-private/public IPv4 addresses have been scrubbed prior to bundle generation (`[REDACTED-IP]`, `[REDACTED-SECRET]`, `[REDACTED-TOKEN]`, `[REDACTED-CREDENTIAL]`).
+> **Privacy Notice:** All passwords, authentication tokens, API keys, URL userinfo (`scheme://user:pass@host`), and non-private/public IPv4/IPv6 addresses have been scrubbed prior to bundle generation (`[REDACTED-IP]`, `[REDACTED-SECRET]`, `[REDACTED-TOKEN]`, `[REDACTED-CREDENTIAL]`).
 
 ## 1. Incident Telemetry Overview
 - **Run ID:** `$run_id`

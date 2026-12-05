@@ -1,8 +1,8 @@
-"""Tests for secret, credential, URL userinfo, and public IPv4 redaction."""
+"""Tests for secret, credential, URL userinfo, and public IPv4/IPv6 redaction."""
 
 from __future__ import annotations
 
-from logpulse.redactor import Redactor, is_private_ipv4
+from logpulse.redactor import Redactor, is_private_ipv4, is_private_ipv6
 
 
 def test_private_ipv4_classification() -> None:
@@ -106,3 +106,86 @@ def test_redacts_escaped_quotes_hyphenated_headers_and_preserves_query_email() -
     assert "[REDACTED-SECRET]" in scrubbed
     assert "[REDACTED-TOKEN]" in scrubbed
     assert "https://example.com?email=alice@example.com" in scrubbed
+
+
+def test_private_ipv6_classification() -> None:
+    assert is_private_ipv6("::1") is True
+    assert is_private_ipv6("[::1]") is True
+    assert is_private_ipv6("::") is True
+    assert is_private_ipv6("fe80::1") is True
+    assert is_private_ipv6("fe80::1%eth0") is True
+    assert is_private_ipv6("fc00::1") is True
+    assert is_private_ipv6("fd12:3456:789a::1") is True
+    assert is_private_ipv6("::ffff:127.0.0.1") is True
+    assert is_private_ipv6("::ffff:10.0.0.5") is True
+    assert is_private_ipv6("::ffff:192.168.1.10") is True
+
+    assert is_private_ipv6("2001:4860:4860::8888") is False
+    assert is_private_ipv6("2001:db8::1") is False
+    assert is_private_ipv6("2606:4700:4700::1111") is False
+    assert is_private_ipv6("::ffff:8.8.8.8") is False
+    assert is_private_ipv6("::ffff:203.0.113.77") is False
+    assert is_private_ipv6("namespace::Class") is False
+    assert is_private_ipv6("ollama::llama") is False
+
+
+def test_redacts_public_ipv6_mapped_bracketed_and_host_prefixed() -> None:
+    redactor = Redactor()
+    raw = (
+        "dns=2001:4860:4860::8888 "
+        "full=2001:0db8:85a3:0000:0000:8a2e:0370:7334 "
+        "mapped=::ffff:8.8.8.8 "
+        "mapped_port=::ffff:203.0.113.77:443 "
+        "bracket=[2001:4860:4860::8888]:443 "
+        "url=https://svc:TopSecret99@[2001:4860:4860::8888]:8443/v1 "
+        "prefixed=host:2001:4860:4860::8888 "
+        "node=web01:2606:4700:4700::1111 "
+        "local_v6=::1 link=fe80::1%eth0 ula=fc00::1 ula2=fd12:3456:789a::1 "
+        "mapped_priv=::ffff:192.168.1.50 bracket_priv=[::1]:8080 host_priv=host:fe80::1"
+    )
+    once = redactor.redact(raw)
+    twice = redactor.redact(once)
+
+    assert once == twice
+    for secret_or_ip in (
+        "2001:4860:4860::8888",
+        "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        "::ffff:8.8.8.8",
+        "8.8.8.8",
+        "203.0.113.77",
+        "2606:4700:4700::1111",
+        "TopSecret99",
+    ):
+        assert secret_or_ip not in once
+
+    assert "dns=[REDACTED-IP]" in once
+    assert "full=[REDACTED-IP]" in once
+    assert "mapped=[REDACTED-IP]" in once
+    assert "mapped_port=[REDACTED-IP]:443" in once
+    assert "bracket=[REDACTED-IP]:443" in once
+    assert "url=https://[REDACTED-CREDENTIAL]@[REDACTED-IP]:8443/v1" in once
+    assert "prefixed=host:[REDACTED-IP]" in once
+    assert "node=web01:[REDACTED-IP]" in once
+
+    # Private / loopback / link-local IPv6 addresses must remain intact
+    assert "local_v6=::1" in once
+    assert "link=fe80::1%eth0" in once
+    assert "ula=fc00::1" in once
+    assert "ula2=fd12:3456:789a::1" in once
+    assert "mapped_priv=::ffff:192.168.1.50" in once
+    assert "bracket_priv=[::1]:8080" in once
+    assert "host_priv=host:fe80::1" in once
+    assert redactor.stats["ip_redactions"] == 8
+
+
+def test_preserves_non_ip_double_colon_namespaces_timestamps_and_invalid_ipv6() -> None:
+    redactor = Redactor()
+    raw = (
+        "cpp=namespace::Class model=ollama::llama tricky=ollama::dead "
+        "mod=foo::1 time=12:34:56 mac=00:11:22:33:44:55 "
+        "bad9=2001:db8:1:2:3:4:5:6:7 bad_dbl=2001:db8::1::2 "
+        "unspec=::"
+    )
+    scrubbed = redactor.redact(raw)
+    assert scrubbed == raw
+    assert redactor.stats["ip_redactions"] == 0

@@ -27,7 +27,7 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       line-height: 1.55;
     }
-    .container { max-width: 1180px; margin: 0 auto; }
+    .container { max-width: 1180px; margin: 0 auto; min-width: 0; }
     header {
       border: 1px solid var(--gold);
       background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
@@ -50,18 +50,23 @@
       border-radius: 999px;
       font-size: 0.85rem;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
       gap: 1rem;
       margin-bottom: 1.5rem;
     }
+    .grid > * { min-width: 0; }
     .card {
       background-color: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 1.1rem 1.25rem;
+      min-width: 0;
     }
     .card-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
     .card-value { font-size: 1.75rem; font-weight: 700; color: var(--gold); margin-top: 0.35rem; }
@@ -92,7 +97,7 @@
     .anomaly.sev-HIGH { border-left-color: var(--warn); }
     .anomaly.sev-MEDIUM { border-left-color: var(--gold); }
     .anomaly-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
-    .anomaly-title { font-weight: 600; color: var(--text); }
+    .anomaly-title { font-weight: 600; color: var(--text); overflow-wrap: anywhere; word-break: break-word; }
     .badge {
       font-size: 0.75rem;
       font-weight: 700;
@@ -109,6 +114,7 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.82rem;
     }
+    code { overflow-wrap: anywhere; word-break: break-word; }
     pre {
       background: #020617;
       border: 1px solid var(--border);
@@ -120,10 +126,17 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); }
+    th, td {
+      text-align: left;
+      padding: 0.6rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     th { color: var(--gold); font-weight: 600; }
-    .muted { color: var(--muted); }
+    .muted { color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
     .privacy-banner {
       border: 1px solid var(--ok);
       background: rgba(52, 211, 153, 0.1);
@@ -133,7 +146,7 @@
       margin-bottom: 1.5rem;
       font-size: 0.9rem;
     }
-    footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 2rem; }
+    footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 2rem; overflow-wrap: anywhere; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -147,7 +160,7 @@
     </header>
 
     <div class="privacy-banner">
-      Privacy Guard Active: Secrets, Bearer tokens, API keys, URL credentials, and non-private public IPv4 addresses have been scrubbed ([REDACTED-IP] / [REDACTED-SECRET]).
+      Privacy Guard Active: Secrets, authentication tokens, API keys, URL credentials, and non-private public IPv4/IPv6 addresses have been scrubbed ([REDACTED-IP] / [REDACTED-SECRET]).
     </div>
 
     <div class="grid">
@@ -181,13 +194,13 @@
     <section>
       <h2>Format &amp; Severity Breakdown</h2>
       <div class="grid">
-        <div>
+        <div class="table-wrap">
           <table>
             <thead><tr><th>Log Format</th><th>Count</th></tr></thead>
             <tbody>$formats_rows</tbody>
           </table>
         </div>
-        <div>
+        <div class="table-wrap">
           <table>
             <thead><tr><th>Severity</th><th>Count</th></tr></thead>
             <tbody>$severities_rows</tbody>
@@ -198,18 +211,22 @@
 
     <section>
       <h2>Top Error Signatures (Redacted)</h2>
-      <table>
-        <thead><tr><th>Count</th><th>Error Signature</th></tr></thead>
-        <tbody>$top_errors_rows</tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Count</th><th>Error Signature</th></tr></thead>
+          <tbody>$top_errors_rows</tbody>
+        </table>
+      </div>
     </section>
 
     <section>
       <h2>Critical Event Timeline Sample</h2>
-      <table>
-        <thead><tr><th>Timestamp</th><th>Format</th><th>Severity</th><th>Source</th><th>Message</th></tr></thead>
-        <tbody>$timeline_rows</tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Format</th><th>Severity</th><th>Source</th><th>Message</th></tr></thead>
+          <tbody>$timeline_rows</tbody>
+        </table>
+      </div>
     </section>
 
     <footer>
