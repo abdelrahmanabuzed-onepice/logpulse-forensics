@@ -184,8 +184,43 @@ def test_preserves_non_ip_double_colon_namespaces_timestamps_and_invalid_ipv6() 
         "cpp=namespace::Class model=ollama::llama tricky=ollama::dead "
         "mod=foo::1 time=12:34:56 mac=00:11:22:33:44:55 "
         "bad9=2001:db8:1:2:3:4:5:6:7 bad_dbl=2001:db8::1::2 "
-        "unspec=::"
+        "unspec=:: "
+        "arn=arn:aws:iam::123456789012:role/MyRole "
+        "uuid=urn:uuid:123e4567-e89b-12d3-a456-426614174000"
     )
     scrubbed = redactor.redact(raw)
     assert scrubbed == raw
     assert redactor.stats["ip_redactions"] == 0
+
+
+def test_redacts_hyphen_and_arrow_delimited_ipv6_while_preserving_hyphenated_private_hosts() -> None:
+    redactor = Redactor()
+    raw = (
+        "arrow=2001:4860:4860::8888->fe80::1 "
+        "host_arrow=host:2001:4860:4860::8888->fe80::1 "
+        "range=2001:4860:4860::8888-2001:4860:4860::8844 "
+        "priv_pub=fe80::1-2001:4860:4860::8888 "
+        "iface=eth0-::ffff:8.8.8.8 "
+        "hyphen_host_pub=web-01:2001:4860:4860::8888 "
+        "hyphen_host_priv=web-01:fe80::1 "
+        "upper=::FFFF:8.8.8.8 upper_priv=FE80::1"
+    )
+    once = redactor.redact(raw)
+    twice = redactor.redact(once)
+
+    assert once == twice
+    assert "2001:4860:4860::8888" not in once
+    assert "2001:4860:4860::8844" not in once
+    assert "::FFFF:8.8.8.8" not in once
+    assert "8.8.8.8" not in once
+
+    assert "arrow=[REDACTED-IP]->fe80::1" in once
+    assert "host_arrow=host:[REDACTED-IP]->fe80::1" in once
+    assert "range=[REDACTED-IP]-[REDACTED-IP]" in once
+    assert "priv_pub=fe80::1-[REDACTED-IP]" in once
+    assert "iface=eth0-[REDACTED-IP]" in once
+    assert "hyphen_host_pub=web-01:[REDACTED-IP]" in once
+    assert "hyphen_host_priv=web-01:fe80::1" in once
+    assert "upper=[REDACTED-IP]" in once
+    assert "upper_priv=FE80::1" in once
+    assert redactor.stats["ip_redactions"] == 8

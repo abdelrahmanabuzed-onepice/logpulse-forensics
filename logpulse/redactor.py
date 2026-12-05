@@ -251,16 +251,24 @@ class Redactor:
 
         out = _BRACKETED_IPV6_RE.sub(_sub_bracketed_ipv6, out)
 
-        def _sub_unbracketed_ipv6(match: re.Match[str]) -> str:
-            token = match.group(1)
-            parsed = _split_ipv6_token(token)
+        def _redact_ipv6_segment(segment: str) -> Tuple[bool, str]:
+            parsed = _split_ipv6_token(segment)
             if parsed is None:
-                return token
+                return False, segment
             prefix, ipv6_addr, suffix = parsed
             if is_private_ipv6(ipv6_addr):
-                return token
+                return True, segment
             self.stats["ip_redactions"] += 1
-            return f"{prefix}[REDACTED-IP]{suffix}"
+            return True, f"{prefix}[REDACTED-IP]{suffix}"
+
+        def _sub_unbracketed_ipv6(match: re.Match[str]) -> str:
+            token = match.group(1)
+            matched, redacted = _redact_ipv6_segment(token)
+            if matched:
+                return redacted
+            if "-" in token:
+                return "-".join(_redact_ipv6_segment(part)[1] for part in token.split("-"))
+            return token
 
         out = _UNBRACKETED_IPV6_RE.sub(_sub_unbracketed_ipv6, out)
 

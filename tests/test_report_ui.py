@@ -43,7 +43,7 @@ def test_report_html_obsidian_ui_xss_and_privacy_in_chromium(tmp_path: Path) -> 
     jsonl_file = tmp_path / "app.jsonl"
     jsonl_file.write_text(
         '{"timestamp":"2026-12-05T03:10:15Z","level":"CRITICAL","service":"auth-api","message":"<img src=x onerror=\\"window.__xss=3\\"> token=Bearer SecretBearerXYZ999 api_key=sk-proj-testkey1234567890abcdef url=https://alice:TopSecretPass99!@[2001:4860:4860::8888]:8443/v1 password=\\"SuperSecretPw!\\" jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c","latency_ms":3100}\n'
-        '{"timestamp":"2026-12-05T03:10:16Z","level":"ERROR","service":"auth-api","message":"Upstream error from 45.33.32.156","latency_ms":1800}\n',
+        '{"timestamp":"2026-12-05T03:10:16Z","level":"ERROR","service":"auth-api","message":"Upstream route 2001:4860:4860::8888->fe80::1 from 45.33.32.156","latency_ms":1800}\n',
         encoding="utf-8",
     )
 
@@ -110,6 +110,7 @@ def test_report_html_obsidian_ui_xss_and_privacy_in_chromium(tmp_path: Path) -> 
             assert page.locator("img").count() == 0
             assert page.locator("svg").count() == 0
             assert page.locator("b").count() == 0
+            assert page.locator("[onload], [onerror], [onmouseover]").count() == 0
 
             dom_text = page.locator("body").inner_text()
             raw_dom_html = page.content()
