@@ -208,8 +208,84 @@ def export_bundle(
     with open(md_file, "w", encoding="utf-8") as fh:
         fh.write(md_content)
 
+    sarif_file = out_path / "triage.sarif.json"
+    sarif_obj = render_sarif_report(summary)
+    with open(sarif_file, "w", encoding="utf-8") as fh:
+        json.dump(sarif_obj, fh, indent=2, ensure_ascii=False)
+
     return {
         "json": json_file,
         "html": html_file,
         "markdown": md_file,
+        "sarif": sarif_file,
+    }
+
+
+def render_sarif_report(summary: AnalysisSummary) -> Dict[str, Any]:
+    """Render detected forensic anomalies as a redacted SARIF v2.1.0 document."""
+    guard = Redactor()
+    safe: Dict[str, Any] = guard.redact_obj(summary.to_dict())
+    sev_map = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning", "LOW": "note"}
+
+    rules: List[Dict[str, Any]] = []
+    seen_rules: set[str] = set()
+    results: List[Dict[str, Any]] = []
+    default_uri = str((safe.get("input_files") or ["logs/input.log"])[0])
+
+    for anom in safe.get("anomalies") or []:
+        rule_id = str(anom.get("kind") or "logpulse_anomaly")
+        title = str(anom.get("title") or rule_id)
+        desc = str(anom.get("description") or title)
+        sev = str(anom.get("severity") or "MEDIUM").upper()
+        level = sev_map.get(sev, "warning")
+
+        if rule_id not in seen_rules:
+            seen_rules.add(rule_id)
+            rules.append(
+                {
+                    "id": rule_id,
+                    "name": title,
+                    "shortDescription": {"text": title},
+                    "fullDescription": {"text": desc},
+                    "defaultConfiguration": {"level": level},
+                }
+            )
+
+        ev = " | ".join(str(x) for x in (anom.get("evidence") or [])[:3])
+        msg_text = f"{title}: {desc}" + (f" [Evidence: {ev}]" if ev else "")
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": guard.redact(msg_text)},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": guard.redact(default_uri)},
+                        }
+                    }
+                ],
+                "properties": {
+                    "severity": sev,
+                    "window_start": anom.get("start_time"),
+                    "window_end": anom.get("end_time"),
+                },
+            }
+        )
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": APP_NAME,
+                        "version": APP_VERSION,
+                        "rules": rules,
+                    }
+                },
+                "results": results,
+            }
+        ],
     }

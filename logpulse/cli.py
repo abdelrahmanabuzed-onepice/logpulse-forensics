@@ -119,6 +119,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
         print(f"  HTML Report: {outputs['html']}")
         print(f"  AI Bundle:   {outputs['markdown']}")
         print(f"  JSON:        {outputs['json']}")
+        print(f"  SARIF 2.1.0: {outputs['sarif']}")
         if db_path is not None:
             print(f"  SQLite WAL:  {db_path}")
     return 0

@@ -48,3 +48,10 @@ def test_export_bundle_html_markdown_json_and_xss_safety(tmp_path: Path) -> None
     # AI-ready prompt sections present
     assert "AI-Ready Root-Cause Forensic Bundle" in md_text
     assert "Prompt for Root-Cause Triage LLM" in md_text
+
+    # SARIF v2.1.0 export present and strictly redacted
+    sarif_text = paths["sarif"].read_text(encoding="utf-8")
+    assert '"version": "2.1.0"' in sarif_text
+    assert "pw123" not in sarif_text
+    assert "8.8.8.8" not in sarif_text
+    assert "[REDACTED-IP]" in sarif_text or '"results": []' in sarif_text
