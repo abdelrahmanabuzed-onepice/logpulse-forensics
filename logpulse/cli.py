@@ -19,6 +19,7 @@ from .config import (
     DEFAULT_LATENCY_THRESHOLD_MS,
 )
 from .reporter import export_bundle
+from .redactor import Redactor
 from .storage import SummaryStore
 
 
@@ -96,6 +97,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
     db_arg = args.db
     if db_arg is None:
         db_path: Optional[Path] = out_dir / "logpulse.db"
+    elif not str(db_arg).strip():
+        print("Error: --db cannot be empty.", file=sys.stderr)
+        return 2
     elif str(db_arg).lower() == "none":
         db_path = None
     else:
@@ -106,7 +110,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
         store.save_summary(summary)
 
     if args.json_stdout:
-        print(json.dumps(summary.to_dict(), indent=2, ensure_ascii=False))
+        safe_payload = Redactor().redact_obj(summary.to_dict())
+        print(json.dumps(safe_payload, indent=2, ensure_ascii=False))
     else:
         print(f"[{APP_NAME}] Run {summary.run_id} completed")
         print(f"  Lines: total={summary.total_lines}, parsed={summary.parsed_lines}, skipped={summary.skipped_lines}")
@@ -120,6 +125,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
 
 
 def _run_history(args: argparse.Namespace) -> int:
+    if args.limit <= 0:
+        print("Error: --limit must be a positive integer.", file=sys.stderr)
+        return 2
     db_path = Path(args.db)
     if not db_path.exists():
         print(f"Error: database not found: {db_path}", file=sys.stderr)

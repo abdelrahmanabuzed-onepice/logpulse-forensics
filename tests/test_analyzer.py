@@ -79,3 +79,18 @@ def test_empty_file_edge_case(tmp_path: Path) -> None:
     assert summary.anomalies == []
     assert compute_percentile([], 95.0) == 0.0
     assert compute_percentile([42.0], 95.0) == 42.0
+
+
+def test_access_log_client_ip_scrubbed_in_evidence(tmp_path: Path) -> None:
+    access_log = tmp_path / "access.log"
+    access_log.write_text(
+        '93.184.216.34 - - [05/Dec/2026:03:10:10 +0000] "POST /login HTTP/1.1" 401 312 "-" "curl/8.0"\n' * 5,
+        encoding="utf-8",
+    )
+    summary = analyze_paths([access_log])
+    assert summary.redaction_stats["ip_redactions"] == 5
+    assert len(summary.anomalies) == 1
+    assert summary.anomalies[0].kind == "auth_spike"
+    evidence_joined = "\n".join(summary.anomalies[0].evidence)
+    assert "93.184.216.34" not in evidence_joined
+    assert "[REDACTED-IP]" in evidence_joined

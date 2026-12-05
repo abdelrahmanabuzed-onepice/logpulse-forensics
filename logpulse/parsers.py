@@ -37,19 +37,28 @@ _APACHE_ERROR_RE = re.compile(
     r"(?P<message>.+)$"
 )
 
-# Syslog / journalctl ISO: 2026-12-05T03:15:20+00:00 host proc[123]: message
+# Syslog / journalctl ISO (optional <PRI>, comma or dot fractional seconds)
 _SYSLOG_ISO_RE = re.compile(
-    r"^(?P<time>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+"
+    r"^(?:<\d{1,3}>)?(?P<time>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+"
     r"(?P<host>\S+)\s+"
-    r"(?P<proc>[^\s:\[]+)(?:\[\d+\])?:\s*"
+    r"(?P<proc>[^\s:\[]+)(?:\[[^\]]+\])?:\s*"
     r"(?P<message>.+)$"
 )
 
-# Syslog / journalctl RFC 3164: Dec  5 03:15:20 host proc[123]: message
-_SYSLOG_BSD_RE = re.compile(
-    r"^(?P<time>[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+"
+# Syslog RFC 5424: <34>1 2026-12-05T03:15:20Z host app 1234 ID47 - message
+_SYSLOG_RFC5424_RE = re.compile(
+    r"^(?:<\d{1,3}>)?1\s+"
+    r"(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+"
     r"(?P<host>\S+)\s+"
-    r"(?P<proc>[^\s:\[]+)(?:\[\d+\])?:\s*"
+    r"(?P<proc>\S+)\s+"
+    r"\S+\s+\S+\s+(?:\[(?:[^\]\\]|\\.)*\]|-)\s*(?P<message>.+)$"
+)
+
+# Syslog / journalctl RFC 3164 (optional <PRI>): <34>Dec  5 03:15:20 host proc[123]: message
+_SYSLOG_BSD_RE = re.compile(
+    r"^(?:<\d{1,3}>)?(?P<time>[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+"
+    r"(?P<host>\S+)\s+"
+    r"(?P<proc>[^\s:\[]+)(?:\[[^\]]+\])?:\s*"
     r"(?P<message>.+)$"
 )
 
@@ -96,8 +105,11 @@ def parse_timestamp(raw: str) -> Optional[datetime]:
     if not s:
         return None
 
+    # Normalize comma decimal separator in timestamps (e.g. 2026-12-05 03:15:20,123)
+    s_norm = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d+)", r"\1.\2", s)
+
     # ISO-8601 (Python 3.9 requires replacing trailing Z with +00:00)
-    iso_candidate = s
+    iso_candidate = s_norm
     if iso_candidate.endswith("Z"):
         iso_candidate = iso_candidate[:-1] + "+00:00"
     # Handle +0000 offset without colon (e.g. +0000 -> +00:00)
@@ -121,15 +133,26 @@ def parse_timestamp(raw: str) -> Optional[datetime]:
     )
     for fmt in formats:
         try:
-            return _normalize_dt(datetime.strptime(s, fmt))
+            return _normalize_dt(datetime.strptime(s_norm, fmt))
         except ValueError:
             continue
 
     # BSD syslog without year: "Dec  5 03:15:20"
     try:
-        dt = datetime.strptime(" ".join(s.split()), "%b %d %H:%M:%S")
-        dt = dt.replace(year=datetime.now(timezone.utc).year)
-        return _normalize_dt(dt)
+        now = datetime.now(timezone.utc)
+        cleaned = " ".join(s_norm.split())
+        try:
+            dt = datetime.strptime(f"{now.year} {cleaned}", "%Y %b %d %H:%M:%S")
+        except ValueError:
+            # Handle Feb 29 if current year isn't a leap year
+            dt = datetime.strptime(f"{now.year - 1} {cleaned}", "%Y %b %d %H:%M:%S")
+        dt = _normalize_dt(dt)
+        if (dt - now).total_seconds() > 48 * 3600:
+            try:
+                dt = dt.replace(year=dt.year - 1)
+            except ValueError:
+                pass
+        return dt
     except ValueError:
         return None
 
@@ -252,16 +275,18 @@ def _parse_jsonl(line: str, source_file: str, line_number: int) -> Optional[LogE
             except (TypeError, ValueError):
                 pass
     if latency_ms is None:
-        for key in ("latency", "duration", "request_time", "response_time"):
+        for key in ("latency", "duration", "request_time", "response_time", "upstream_response_time"):
             if key in data and data[key] is not None:
-                val_str = str(data[key]).strip()
+                val_str = str(data[key]).strip().lower()
                 try:
                     if val_str.endswith("ms"):
-                        latency_ms = float(val_str[:-2])
+                        latency_ms = float(val_str[:-2].strip())
                     elif val_str.endswith("s"):
-                        latency_ms = float(val_str[:-1]) * 1000.0
+                        latency_ms = float(val_str[:-1].strip()) * 1000.0
+                    elif key in ("request_time", "upstream_response_time"):
+                        latency_ms = float(val_str) * 1000.0
                     else:
-                        latency_ms = float(val_str) * 1000.0 if float(val_str) < 100.0 else float(val_str)
+                        latency_ms = float(val_str)
                     break
                 except ValueError:
                     pass
@@ -400,10 +425,15 @@ def _parse_windows_text(line: str, source_file: str, line_number: int) -> Option
     if m_time:
         raw_ts = m_time.group(1).strip()
     else:
-        # Check leading timestamp token
-        lead = line.split(None, 1)[0]
-        if parse_timestamp(lead) is not None:
-            raw_ts = lead
+        # Check leading one-token or two-token timestamp (e.g. "2026-12-05T03:12:10Z" or "2026-12-05 03:12:10")
+        tokens = line.split(None, 2)
+        if tokens:
+            if parse_timestamp(tokens[0]) is not None:
+                raw_ts = tokens[0]
+            elif len(tokens) >= 2:
+                two_tok = f"{tokens[0]} {tokens[1]}"
+                if parse_timestamp(two_tok) is not None:
+                    raw_ts = two_tok
     dt = parse_timestamp(raw_ts)
 
     m_msg = _WIN_KV_MSG_RE.search(line)
@@ -426,7 +456,11 @@ def _parse_windows_text(line: str, source_file: str, line_number: int) -> Option
 
 
 def _parse_syslog(line: str, source_file: str, line_number: int) -> Optional[LogEntry]:
-    m = _SYSLOG_ISO_RE.match(line) or _SYSLOG_BSD_RE.match(line)
+    m = (
+        _SYSLOG_RFC5424_RE.match(line)
+        or _SYSLOG_ISO_RE.match(line)
+        or _SYSLOG_BSD_RE.match(line)
+    )
     if not m:
         return None
     raw_ts = m.group("time")
@@ -487,6 +521,7 @@ def parse_line(
 def _normalize_csv_header(headers: List[str]) -> Dict[str, int]:
     """Map canonical Windows Event Log column names to CSV indices."""
     col_map: Dict[str, int] = {}
+    fallback_task_cat: Optional[int] = None
     for idx, raw_name in enumerate(headers):
         name = raw_name.strip().lstrip("\ufeff").lower().replace(" ", "").replace("_", "")
         if name in ("timecreated", "timestamp", "dateandtime", "time", "datetime") and "time" not in col_map:
@@ -497,8 +532,12 @@ def _normalize_csv_header(headers: List[str]) -> Dict[str, int]:
             col_map["level"] = idx
         elif name in ("source", "providername", "provider", "logname") and "source" not in col_map:
             col_map["source"] = idx
-        elif name in ("message", "description", "taskcategory", "details") and "message" not in col_map:
+        elif name in ("message", "description", "details") and "message" not in col_map:
             col_map["message"] = idx
+        elif name == "taskcategory" and fallback_task_cat is None:
+            fallback_task_cat = idx
+    if "message" not in col_map and fallback_task_cat is not None:
+        col_map["message"] = fallback_task_cat
     return col_map
 
 
@@ -525,14 +564,28 @@ def iter_parse_file(
     """
     source_file = str(path)
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        first_line = fh.readline()
-        if not first_line:
+        # Probe first non-blank / non-#TYPE line for Windows Event CSV headers
+        preamble: List[Tuple[int, str]] = []
+        header_line: Optional[str] = None
+        header_line_num = 0
+        for line_num, raw_line in enumerate(fh, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("#TYPE "):
+                preamble.append((line_num, raw_line))
+                continue
+            header_line = raw_line
+            header_line_num = line_num
+            break
+
+        if header_line is None:
             return
 
-        col_map = _is_windows_csv_header(first_line)
+        col_map = _is_windows_csv_header(header_line)
         if col_map is not None and format_hint.lower() in ("auto", "windows", "win", "evtx"):
             reader = csv.reader(fh)
-            for row_num, row in enumerate(reader, start=2):
+            for row_num, row in enumerate(reader, start=header_line_num + 1):
                 if not row or not any(cell.strip() for cell in row):
                     continue
                 raw_ts = row[col_map["time"]].strip() if "time" in col_map and col_map["time"] < len(row) else ""
@@ -562,9 +615,10 @@ def iter_parse_file(
             return
 
         # Standard line-by-line streaming
-        if first_line.strip():
-            yield True, parse_line(first_line, source_file=source_file, line_number=1, format_hint=format_hint)
-        for line_num, line in enumerate(fh, start=2):
+        for p_num, p_line in preamble:
+            yield True, parse_line(p_line, source_file=source_file, line_number=p_num, format_hint=format_hint)
+        yield True, parse_line(header_line, source_file=source_file, line_number=header_line_num, format_hint=format_hint)
+        for line_num, line in enumerate(fh, start=header_line_num + 1):
             if not line.strip():
                 continue
             yield True, parse_line(line, source_file=source_file, line_number=line_num, format_hint=format_hint)

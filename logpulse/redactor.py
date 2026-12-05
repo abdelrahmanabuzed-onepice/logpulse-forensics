@@ -19,16 +19,16 @@ _PRIVATE_IPV4_NETWORKS = (
 )
 
 _URL_USERINFO_RE = re.compile(
-    r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+)@"
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@?#]+)@"
 )
 
 _AUTH_HEADER_RE = re.compile(
-    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?(?:Bearer|Basic|Token)\s+)([^\s\"';,}]+)",
+    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+)([^\s\"';,}]+)",
     re.IGNORECASE,
 )
 
 _BEARER_TOKEN_RE = re.compile(
-    r"(\b(?:Bearer|Basic)\s+)([A-Za-z0-9\-._~+/]{8,}=*)",
+    r"(\b(?:Bearer|Basic)\s+)([A-Za-z0-9\-._~+/]{6,}=*)",
     re.IGNORECASE,
 )
 
@@ -51,10 +51,11 @@ _API_KEY_PREFIX_RE = re.compile(
 )
 
 _KV_SECRET_RE = re.compile(
-    r"(\b(?:password|passwd|pwd|pass|secret|client_secret|api_key|apikey|"
-    r"access_token|refresh_token|auth_token|token|private_key|secret_key|"
-    r"db_pass|db_password)\b[\"']?\s*[:=]\s*)"
-    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s,&;}\"']+))",
+    r"(\b(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
+    r"x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
+    r"auth[_-]token|token|private[_-]key|secret[_-]key|"
+    r"db[_-]pass|db[_-]password|authorization)\b[\"']?\s*[:=]\s*)"
+    r"(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|([^\s,&;}\"']+))",
     re.IGNORECASE,
 )
 
@@ -136,7 +137,7 @@ class Redactor:
             prefix = match.group(1)
             dq_val, sq_val, bare_val = match.group(2), match.group(3), match.group(4)
             raw_val = dq_val if dq_val is not None else (sq_val if sq_val is not None else (bare_val or ""))
-            if raw_val.startswith("[REDACTED-"):
+            if "[REDACTED-" in raw_val:
                 return match.group(0)
             self.stats["secret_redactions"] += 1
             if dq_val is not None:

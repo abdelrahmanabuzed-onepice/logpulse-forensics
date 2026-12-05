@@ -199,10 +199,19 @@ def analyze_paths(
 
             redacted_src = redactor.redact(entry.source)
             redacted_msg = redactor.redact(entry.message)
-            ts_str = entry.timestamp.isoformat() if entry.timestamp else (entry.raw_timestamp or "unknown-time")
+            ip_suffix = ""
+            if entry.client_ip:
+                if entry.client_ip not in entry.message:
+                    redacted_ip = redactor.redact(entry.client_ip)
+                    ip_suffix = f" [client={redacted_ip}]"
+            ts_str = (
+                entry.timestamp.isoformat()
+                if entry.timestamp
+                else redactor.redact(entry.raw_timestamp or "unknown-time")
+            )
             evidence_line = (
                 f"[{ts_str}] ({entry.log_format.value}/{entry.severity.value}) "
-                f"{redacted_src}: {redacted_msg}"
+                f"{redacted_src}{ip_suffix}: {redacted_msg}"
             )
 
             if len(timeline_samples) < MAX_TIMELINE_SAMPLES and (
@@ -210,11 +219,11 @@ def analyze_paths(
             ):
                 timeline_samples.append(
                     {
-                        "timestamp": entry.timestamp.isoformat() if entry.timestamp else entry.raw_timestamp,
+                        "timestamp": ts_str,
                         "format": entry.log_format.value,
                         "severity": entry.severity.value,
                         "source": redacted_src,
-                        "message": redacted_msg,
+                        "message": f"{redacted_msg}{ip_suffix}",
                     }
                 )
 
@@ -282,7 +291,7 @@ def analyze_paths(
                 Anomaly(
                     kind="latency_outlier",
                     severity="CRITICAL" if max_ms >= cfg.latency_threshold_ms * 3 else "MEDIUM",
-                    title=f"Slow-Request Latency Outliers ({outlier_count} requests > {cfg.latency_threshold_ms:.0f}ms, p95={p95:.1f}ms)",
+                    title=f"Slow-Request Latency Outliers ({outlier_count} outliers, threshold={cfg.latency_threshold_ms:.0f}ms, p95={p95:.1f}ms)",
                     description=(
                         f"Observed {outlier_count} latency outliers across {len(latency_values)} timed requests "
                         f"(p95={p95:.2f}ms, avg={avg_ms:.2f}ms, max={max_ms:.2f}ms, threshold={cfg.latency_threshold_ms:.2f}ms)."

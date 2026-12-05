@@ -77,3 +77,15 @@ def test_cli_missing_file_returns_nonzero(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 2
+
+
+def test_cli_history_invalid_limit_returns_nonzero(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "logpulse", "history", "--db", str(tmp_path / "db.sqlite"), "--limit", "0"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 2

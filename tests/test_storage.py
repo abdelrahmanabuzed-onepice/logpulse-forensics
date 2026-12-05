@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
+import threading
 
 from logpulse.analyzer import analyze_paths
 from logpulse.storage import SummaryStore
@@ -47,3 +48,27 @@ def test_sqlite_wal_mode_and_persistence(tmp_path: Path) -> None:
     raw_db_text = str(loaded)
     assert "45.33.32.156" not in raw_db_text
     assert "SuperSecret99" not in raw_db_text
+
+
+def test_sqlite_wal_concurrent_writes(tmp_path: Path) -> None:
+    db_path = tmp_path / "concurrent.db"
+    SummaryStore(db_path)
+    errors = []
+
+    def _worker() -> None:
+        try:
+            for _ in range(5):
+                s = analyze_paths([FIXTURES / "app_events.jsonl"])
+                SummaryStore(db_path).save_summary(s)
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    runs = SummaryStore(db_path).list_runs(limit=50)
+    assert len(runs) == 20

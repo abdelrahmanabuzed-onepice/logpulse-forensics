@@ -88,3 +88,21 @@ def test_redacts_json_authorization_basic_and_bearer() -> None:
     assert "dXNlcjpwYXNzMTIz" not in scrubbed
     assert "mySecretToken12345" not in scrubbed
     assert "[REDACTED-TOKEN]" in scrubbed
+
+
+def test_redacts_escaped_quotes_hyphenated_headers_and_preserves_query_email() -> None:
+    redactor = Redactor()
+    raw = (
+        '{"password": "abc\\"Secret123", "ok": 1} '
+        "X-API-Key: myHeaderKey987654 "
+        "Authorization: ApiKey rawApiKey555 "
+        "GET https://example.com?email=alice@example.com HTTP/1.1"
+    )
+    scrubbed = redactor.redact(raw)
+    assert "Secret123" not in scrubbed
+    assert "abc" not in scrubbed
+    assert "myHeaderKey987654" not in scrubbed
+    assert "rawApiKey555" not in scrubbed
+    assert "[REDACTED-SECRET]" in scrubbed
+    assert "[REDACTED-TOKEN]" in scrubbed
+    assert "https://example.com?email=alice@example.com" in scrubbed
