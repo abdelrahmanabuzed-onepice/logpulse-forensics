@@ -1,0 +1,6 @@
+{"timestamp": "2026-12-05T03:13:00Z", "level": "INFO", "service": "billing-api", "message": "Cache warmup complete", "duration_ms": 22.5, "client_ip": "127.0.0.1"}
+{"timestamp": "2026-12-05T03:13:05Z", "level": "ERROR", "service": "billing-api", "message": "Stripe webhook failed with token=ghp_TestSecretToken1234567890abcdef from 45.33.32.156", "status_code": 500, "latency_ms": 1450.0}
+{"timestamp": "2026-12-05T03:13:07Z", "level": "ERROR", "service": "billing-api", "message": "Database pool exhausted connecting to mysql://root:RootPass123@10.0.1.30:3306/billing", "status_code": 500, "latency_ms": 2100.0}
+{"timestamp": "2026-12-05T03:13:09Z", "level": "CRITICAL", "service": "billing-api", "message": "Unhandled exception in checkout worker", "status_code": 503, "latency_ms": 1820.0}
+{"timestamp": "2026-12-05T03:13:11Z", "level": "ERROR", "service": "billing-api", "message": "Upstream timeout calling https://user1:mySecret@api.partner.test/v1/charge", "status_code": 504, "latency_ms": 3005.0}
+{"timestamp": "2026-12-05T03:13:13Z", "level": "ERROR", "service": "billing-api", "message": "Redis circuit breaker open", "status_code": 500, "latency_ms": 48.0}

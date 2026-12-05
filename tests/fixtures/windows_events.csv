@@ -1,0 +1,8 @@
+TimeCreated,EventID,Level,Source,Message
+2026-12-05T03:12:01Z,4624,Information,Microsoft-Windows-Security-Auditing,An account was successfully logged on from 10.0.1.50.
+2026-12-05T03:12:10Z,4625,Warning,Microsoft-Windows-Security-Auditing,An account failed to log on. Source Network Address: 203.0.113.77
+2026-12-05T03:12:12Z,4625,Warning,Microsoft-Windows-Security-Auditing,An account failed to log on. Source Network Address: 203.0.113.77
+2026-12-05T03:12:14Z,4625,Warning,Microsoft-Windows-Security-Auditing,An account failed to log on. Source Network Address: 203.0.113.77
+2026-12-05T03:12:16Z,4625,Warning,Microsoft-Windows-Security-Auditing,An account failed to log on. Source Network Address: 203.0.113.77
+2026-12-05T03:12:18Z,4625,Error,Microsoft-Windows-Security-Auditing,An account failed to log on. Source Network Address: 203.0.113.77
+2026-12-05T03:12:30Z,7031,Error,Service Control Manager,The PaymentWorker service terminated unexpectedly. Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk

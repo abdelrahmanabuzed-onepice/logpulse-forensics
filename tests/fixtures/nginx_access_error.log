@@ -1,0 +1,12 @@
+45.33.32.156 - - [05/Dec/2026:03:10:01 +0000] "GET /health HTTP/1.1" 200 128 "-" "curl/8.0" rt=0.012
+10.0.1.12 - alice [05/Dec/2026:03:10:05 +0000] "GET /api/v1/orders HTTP/1.1" 200 1024 "-" "Mozilla/5.0" rt=0.045
+93.184.216.34 - - [05/Dec/2026:03:10:10 +0000] "POST /api/login?password=SuperSecret99&api_key=sk-proj-testkey1234567890abcdef HTTP/1.1" 401 312 "-" "python-requests/2.31" rt=0.088
+93.184.216.34 - - [05/Dec/2026:03:10:12 +0000] "POST /api/login HTTP/1.1" 401 312 "-" "python-requests/2.31" rt=0.095
+93.184.216.34 - - [05/Dec/2026:03:10:14 +0000] "POST /api/login HTTP/1.1" 401 312 "-" "python-requests/2.31" rt=0.091
+93.184.216.34 - - [05/Dec/2026:03:10:16 +0000] "POST /api/login HTTP/1.1" 403 280 "-" "python-requests/2.31" rt=0.075
+93.184.216.34 - - [05/Dec/2026:03:10:18 +0000] "POST /api/login HTTP/1.1" 401 312 "-" "python-requests/2.31" rt=0.080
+45.33.32.156 - - [05/Dec/2026:03:11:01 +0000] "GET /api/reports/export HTTP/1.1" 502 512 "-" "Mozilla/5.0" rt=2.450
+45.33.32.156 - - [05/Dec/2026:03:11:03 +0000] "GET /api/reports/export HTTP/1.1" 504 512 "-" "Mozilla/5.0" rt=3.120
+2026/12/05 03:11:05 [error] 1234#0: *56 upstream timed out (110: Connection timed out) while reading response header from upstream, client: 45.33.32.156, server: api.example.local, request: "GET /api/reports/export HTTP/1.1"
+2026/12/05 03:11:07 [error] 1234#0: *57 connect() failed (111: Connection refused) while connecting to upstream postgresql://svc_app:DbPassWord42!@10.0.1.25:5432/prod, client: 45.33.32.156
+[Sat Dec 05 03:11:09.123456 2026] [proxy_http:error] [pid 2201] [client 45.33.32.156:55120] AH01114: HTTP: failed to make connection to backend: 192.168.10.5

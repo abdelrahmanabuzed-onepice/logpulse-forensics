@@ -1,0 +1,8 @@
+2026-12-05T03:10:00Z web-01 systemd[1]: Started Nginx reverse proxy.
+2026-12-05T03:10:20Z web-01 sshd[4501]: Failed password for invalid user admin from 198.51.100.42 port 51001 ssh2
+2026-12-05T03:10:22Z web-01 sshd[4502]: Failed password for invalid user root from 198.51.100.42 port 51002 ssh2
+2026-12-05T03:10:24Z web-01 sshd[4503]: Failed password for deploy from 198.51.100.42 port 51003 ssh2
+2026-12-05T03:10:26Z web-01 sshd[4504]: Connection closed by authenticating user root 198.51.100.42 port 51004 [preauth]
+2026-12-05T03:10:28Z web-01 sshd[4505]: Failed password for invalid user ubuntu from 198.51.100.42 port 51005 ssh2
+2026-12-05T03:10:30Z web-01 sshd[4506]: Failed password for invalid user test from 198.51.100.42 port 51006 ssh2
+Dec  5 03:11:10 db-01 postgres[901]: ERROR: replication slot sync failed for host 10.0.2.15
