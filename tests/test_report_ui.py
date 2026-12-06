@@ -151,5 +151,10 @@ def test_report_html_obsidian_ui_xss_and_privacy_in_chromium(tmp_path: Path) -> 
             assert "fc00::1" in dom_text
             assert "namespace::Class" in dom_text
             assert "ollama::llama" in dom_text
+            assert "OBSERVED FACTS" in dom_text
+            assert "HEURISTIC ALERTS" in dom_text
+            assert "Unique IPs (HLL):" in dom_text
+            assert "prefers-reduced-motion: reduce" in raw_dom_html
+            assert "font-variant-numeric: tabular-nums" in raw_dom_html
         finally:
             browser.close()

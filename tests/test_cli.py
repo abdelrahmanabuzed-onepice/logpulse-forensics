@@ -89,3 +89,65 @@ def test_cli_history_invalid_limit_returns_nonzero(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 2
+
+
+def test_cli_directory_recursive_and_fail_on_anomalies(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "logs"
+    nested = logs_dir / "nested"
+    nested.mkdir(parents=True)
+    (logs_dir / "top.log").write_text((FIXTURES / "syslog_journal.log").read_text(encoding="utf-8"), encoding="utf-8")
+    (nested / "deep.log").write_text((FIXTURES / "nginx_access_error.log").read_text(encoding="utf-8"), encoding="utf-8")
+    (nested / "ignore.bin").write_bytes(b"\x00\x01\x02")
+
+    out_dir = tmp_path / "out_dir"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "logpulse",
+            "analyze",
+            str(logs_dir),
+            "--recursive",
+            "--out-dir",
+            str(out_dir),
+            "--db",
+            "none",
+            "--json-stdout",
+            "--fail-on-anomalies",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 3, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert len(payload["input_files"]) == 2
+    assert len(payload["anomalies"]) >= 1
+    assert (out_dir / "report.html").is_file()
+
+    # Non-recursive scan sees only top.log (nested/deep.log excluded)
+    out_nonrec = tmp_path / "out_nonrec"
+    proc_nonrec = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "logpulse",
+            "analyze",
+            str(logs_dir),
+            "--out-dir",
+            str(out_nonrec),
+            "--db",
+            "none",
+            "--json-stdout",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc_nonrec.returncode == 0, proc_nonrec.stderr
+    payload_nonrec = json.loads(proc_nonrec.stdout)
+    assert len(payload_nonrec["input_files"]) == 1

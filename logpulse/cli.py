@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 from .analyzer import AnalyzerConfig, analyze_paths
 from .config import (
@@ -22,6 +23,70 @@ from .reporter import export_bundle
 from .redactor import Redactor
 from .storage import SummaryStore
 
+DEFAULT_LOG_EXTENSIONS: Tuple[str, ...] = (".log", ".txt", ".jsonl", ".ndjson", ".csv")
+
+
+def _parse_extensions(raw: str) -> Tuple[str, ...]:
+    exts: List[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip().lower()
+        if not cleaned:
+            continue
+        if not cleaned.startswith("."):
+            cleaned = f".{cleaned}"
+        exts.append(cleaned)
+    return tuple(exts) or DEFAULT_LOG_EXTENSIONS
+
+
+def resolve_input_paths(
+    raw_paths: Iterable[str],
+    *,
+    recursive: bool = False,
+    extensions: Tuple[str, ...] = DEFAULT_LOG_EXTENSIONS,
+) -> List[Path]:
+    """Resolve explicit files and directories into a sorted, deduplicated list of log files."""
+    resolved: List[Path] = []
+    seen: set[Path] = set()
+
+    for raw in raw_paths:
+        p = Path(raw)
+        if not p.exists():
+            raise FileNotFoundError(f"log path not found: {p}")
+        if p.is_symlink():
+            continue
+        if p.is_file():
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                resolved.append(p)
+            continue
+        if p.is_dir():
+            if recursive:
+                for root, dirs, files in os.walk(p, followlinks=False):
+                    dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())
+                    for fname in sorted(files):
+                        candidate = Path(root) / fname
+                        if candidate.is_symlink():
+                            continue
+                        if candidate.suffix.lower() in extensions:
+                            rc = candidate.resolve()
+                            if rc not in seen:
+                                seen.add(rc)
+                                resolved.append(candidate)
+            else:
+                for candidate in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+                    if candidate.is_symlink() or not candidate.is_file():
+                        continue
+                    if candidate.suffix.lower() in extensions:
+                        rc = candidate.resolve()
+                        if rc not in seen:
+                            seen.add(rc)
+                            resolved.append(candidate)
+            continue
+        raise FileNotFoundError(f"unsupported path type: {p}")
+
+    return resolved
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -31,8 +96,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     subparsers = parser.add_subparsers(dest="command")
 
-    analyze_p = subparsers.add_parser("analyze", help="Analyze one or more log files and generate forensic outputs.")
-    analyze_p.add_argument("paths", nargs="+", help="Log file paths to scan.")
+    analyze_p = subparsers.add_parser("analyze", help="Analyze one or more log files or directories and generate forensic outputs.")
+    analyze_p.add_argument("paths", nargs="+", help="Log file or directory paths to scan.")
+    analyze_p.add_argument(
+        "-r",
+        "--recursive",
+        action="store_true",
+        help="Recursively scan subdirectories when directory paths are provided.",
+    )
+    analyze_p.add_argument(
+        "--extensions",
+        default=",".join(DEFAULT_LOG_EXTENSIONS),
+        help="Comma-separated file extensions to include when scanning directories (default: .log,.txt,.jsonl,.ndjson,.csv).",
+    )
     analyze_p.add_argument(
         "--format",
         default="auto",
@@ -53,8 +129,15 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_p.add_argument("--burst-threshold", type=int, default=DEFAULT_BURST_THRESHOLD, help="Error count threshold per burst window.")
     analyze_p.add_argument("--auth-window", type=int, default=DEFAULT_AUTH_WINDOW_SECONDS, help="Auth spike window in seconds.")
     analyze_p.add_argument("--auth-threshold", type=int, default=DEFAULT_AUTH_THRESHOLD, help="Auth failure count threshold per window.")
+    analyze_p.add_argument("--probe-window", type=int, default=120, help="Web recon probe window in seconds.")
+    analyze_p.add_argument("--probe-threshold", type=int, default=3, help="Web recon probe count threshold per window.")
     analyze_p.add_argument("--latency-ms", type=float, default=DEFAULT_LATENCY_THRESHOLD_MS, help="Slow-request latency threshold in ms.")
     analyze_p.add_argument("--json-stdout", action="store_true", help="Print redacted JSON summary to stdout.")
+    analyze_p.add_argument(
+        "--fail-on-anomalies",
+        action="store_true",
+        help="Exit with code 3 after writing forensic reports if one or more anomalies are detected.",
+    )
 
     hist_p = subparsers.add_parser("history", help="List persisted analysis runs from the SQLite WAL store.")
     hist_p.add_argument("--db", default="logpulse_out/logpulse.db", help="Path to SQLite WAL database.")
@@ -69,17 +152,27 @@ def _run_analyze(args: argparse.Namespace) -> int:
     if args.auth_window <= 0 or args.auth_threshold <= 0:
         print("Error: --auth-window and --auth-threshold must be positive integers.", file=sys.stderr)
         return 2
+    if args.probe_window <= 0 or args.probe_threshold <= 0:
+        print("Error: --probe-window and --probe-threshold must be positive integers.", file=sys.stderr)
+        return 2
     if args.latency_ms < 0:
         print("Error: --latency-ms must be non-negative.", file=sys.stderr)
         return 2
 
-    input_paths: List[Path] = []
-    for raw in args.paths:
-        p = Path(raw)
-        if not p.exists() or not p.is_file():
-            print(f"Error: log file not found: {p}", file=sys.stderr)
-            return 2
-        input_paths.append(p)
+    extensions = _parse_extensions(args.extensions)
+    try:
+        input_paths = resolve_input_paths(
+            args.paths,
+            recursive=args.recursive,
+            extensions=extensions,
+        )
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if not input_paths:
+        print("Error: no matching log files found in the specified path(s).", file=sys.stderr)
+        return 2
 
     cfg = AnalyzerConfig(
         format_hint=args.format,
@@ -87,6 +180,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
         burst_threshold=args.burst_threshold,
         auth_window_seconds=args.auth_window,
         auth_threshold=args.auth_threshold,
+        probe_window_seconds=args.probe_window,
+        probe_threshold=args.probe_threshold,
         latency_threshold_ms=args.latency_ms,
     )
     summary = analyze_paths(input_paths, config=cfg)
@@ -122,6 +217,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
         print(f"  SARIF 2.1.0: {outputs['sarif']}")
         if db_path is not None:
             print(f"  SQLite WAL:  {db_path}")
+    if args.fail_on_anomalies and summary.anomalies:
+        return 3
     return 0
 
 

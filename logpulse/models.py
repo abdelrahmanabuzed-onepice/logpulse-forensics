@@ -5,7 +5,50 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+import hashlib
+import math
 from typing import Any, Dict, List, Optional
+
+
+class HyperLogLogSketch:
+    """Fixed-memory O(1) distinct-item cardinality estimator using keyed/irreversible hashes."""
+
+    def __init__(self, precision: int = 8) -> None:
+        if not (4 <= precision <= 14):
+            raise ValueError("HyperLogLog precision must be between 4 and 14.")
+        self.precision = precision
+        self.m = 1 << precision
+        self.registers = bytearray(self.m)
+        self.exact_count_fallback = 0
+
+    def add(self, value: str) -> None:
+        if not value:
+            return
+        digest = hashlib.blake2b(value.encode("utf-8", errors="replace"), digest_size=8).digest()
+        x = int.from_bytes(digest, "big")
+        rem_bits = 64 - self.precision
+        idx = x >> rem_bits
+        w = x & ((1 << rem_bits) - 1)
+        if w == 0:
+            rho = rem_bits + 1
+        else:
+            rho = rem_bits - w.bit_length() + 1
+        if rho > self.registers[idx]:
+            self.registers[idx] = min(255, rho)
+        self.exact_count_fallback += 1
+
+    def estimate(self) -> int:
+        if self.exact_count_fallback == 0:
+            return 0
+        m = float(self.m)
+        alpha = 0.7213 / (1.0 + 1.079 / m)
+        z_inv = sum(2.0 ** (-r) for r in self.registers)
+        raw_est = alpha * (m * m) / z_inv
+        if raw_est <= 2.5 * m:
+            zeros = self.registers.count(0)
+            if zeros > 0:
+                return int(round(m * math.log(m / zeros)))
+        return int(round(raw_est))
 
 
 class LogFormat(str, Enum):
@@ -87,6 +130,7 @@ class AnalysisSummary:
     latency_stats: Dict[str, float]
     top_errors: List[Dict[str, Any]]
     sample_timeline: List[Dict[str, Any]]
+    estimated_unique_ips: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -103,4 +147,5 @@ class AnalysisSummary:
             "latency_stats": dict(self.latency_stats),
             "top_errors": list(self.top_errors),
             "sample_timeline": list(self.sample_timeline),
+            "estimated_unique_ips": self.estimated_unique_ips,
         }

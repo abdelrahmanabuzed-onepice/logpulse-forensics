@@ -143,3 +143,24 @@ def test_parse_windows_csv_task_category_ps_type_and_multiline(tmp_path: Path) -
     assert win_two_tok is not None
     assert win_two_tok.timestamp is not None
     assert win_two_tok.event_id == 4625
+
+
+def test_iter_parse_file_merges_multiline_stack_traces_preserving_redaction(tmp_path: Path) -> None:
+    syslog_trace = tmp_path / "trace.log"
+    syslog_trace.write_text(
+        "2026-12-05T03:15:20Z app-01 worker[42]: ERROR request crash\n"
+        "Traceback (most recent call last):\n"
+        '  File "/srv/app/auth.py", line 19, in login\n'
+        "    connect(203.0.113.55)\n"
+        "  ValueError: bad token\n"
+        "2026-12-05T03:15:22Z app-01 worker[42]: INFO recovered cleanly\n",
+        encoding="utf-8",
+    )
+    rows = list(iter_parse_file(syslog_trace))
+    entries = [entry for _, entry in rows if entry is not None]
+    assert len(entries) == 2
+    assert entries[0].severity == Severity.ERROR
+    assert "Traceback (most recent call last):" in entries[0].message
+    assert "ValueError: bad token" in entries[0].message
+    assert entries[0].client_ip == "203.0.113.55"
+    assert entries[1].severity == Severity.INFO

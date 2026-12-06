@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from typing import Deque, Dict, Iterable, List, Optional, Tuple
 import uuid
 
@@ -20,7 +23,7 @@ from .config import (
     MAX_TIMELINE_SAMPLES,
     MAX_TOP_ERRORS,
 )
-from .models import AnalysisSummary, Anomaly, LogEntry, Severity
+from .models import AnalysisSummary, Anomaly, HyperLogLogSketch, LogEntry, Severity
 from .parsers import iter_parse_file
 from .redactor import Redactor
 
@@ -40,6 +43,71 @@ _AUTH_FAILURE_PHRASES = (
 )
 
 
+_RECON_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("lsass_credential_dump", re.compile(r"(?i)(?:procdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass|rundll32(?:\.exe)?\b[^\r\n]*comsvcs\.dll[^\r\n]*minidump|sekurlsa::|\bmimikatz\b|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|system|security)\b)")),
+    ("defender_tamper", re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+.*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+.*recoveryenabled\s+no)")),
+    ("ssrf_cloud_metadata", re.compile(r"(?i)(?:(?:::ffff:)?169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|/latest/meta-data\b|metadata\.google\.internal\b|metadata\.goog\b|instance-data\b)")),
+    ("sensitive_file_probe", re.compile(r"(?i)(?:/\.env\b|/\.git/|/wp-config|/web\.config|/\.htpasswd|/\.aws/credentials|/id_rsa|/actuator/env|/phpinfo(?:\.php)?)")),
+    ("path_traversal", re.compile(r"(?i)(?:\.\./|\.\.%2f|%2e%2e/|/etc/passwd\b|win\.ini\b)")),
+    ("admin_scanner_sweep", re.compile(r"(?i)(?:/wp-login\.php|/wp-admin\b|/phpmyadmin\b|/xmlrpc\.php|/cgi-bin/|/shell\.php|/cmd\.php)")),
+    ("sqli_probe", re.compile(r"(?i)\bunion(?:\s+|%20|\+)select\b")),
+    ("xss_probe", re.compile(r"(?i)(?:<script|%3cscript|\bonerror\s*=|\bonload\s*=)")),
+    ("lolbin_staging_exec", re.compile(r"(?i)\b(?:certutil(?:\.exe)?\s+.*-urlcache|mshta(?:\.exe)?\s+https?:|bitsadmin(?:\.exe)?\s+.*\/transfer|forfiles(?:\.exe)?\s+.*\/c\s+|schtasks(?:\.exe)?\s+/create|reg(?:\.exe)?\s+add\s+[^\r\n]*\\(?:Run|RunOnce)\b)")),
+    ("linux_shell_cradle", re.compile(r"(?i)(?:(?:curl|wget)\b[^\r\n|]*\|\s*(?:/usr/bin/|/bin/)?(?:ba?sh|dash|zsh|python3?)\b|/dev/(?:tcp|udp)/[^\s]+)")),
+    ("powershell_encoded_exec", re.compile(r"(?i)(?:powershell|pwsh)(?:\.exe)?\b.*(?:-enc\b|-encodedcommand\b|\biex\s*\(|downloadstring|invoke-restmethod|\birm\b)")),
+    ("smtp_relay_abuse", re.compile(r"(?i)(?:relay\s+access\s+denied|sasl\s+login\s+authentication\s+failed|too\s+many\s+recipients\s+rejected)")),
+)
+
+_PS_ENC_RE = re.compile(
+    r"(?i)(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
+)
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+_ANTI_FORENSICS_EVENT_TITLES: Dict[int, str] = {
+    1102: "Windows Security Audit Log Cleared (Event 1102)",
+    1100: "Windows Event Log Service Shutdown (Event 1100)",
+    104: "Windows System Event Log Cleared (Event 104)",
+    4697: "Service Installed in System Security Log (Event 4697)",
+    4720: "Local User Account Created (Event 4720)",
+    4732: "Privilege Escalation: User Added to Security Group (Event 4732)",
+}
+
+
+def normalize_obfuscated_command(text: str) -> str:
+    """Strip CMD caret (^) and PowerShell decoy backtick (`) obfuscation."""
+    if not text:
+        return ""
+    cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
+    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+
+
+def decode_encoded_ps(command_text: str) -> Optional[str]:
+    """Safely decode PowerShell -EncodedCommand base64 payloads offline."""
+    if not command_text:
+        return None
+    m = _PS_ENC_RE.search(command_text)
+    if not m:
+        return None
+    b64 = m.group(1)
+    padded = b64 + ("=" * ((4 - len(b64) % 4) % 4))
+    try:
+        raw_bytes = base64.b64decode(padded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    decoded = ""
+    if len(raw_bytes) >= 2 and len(raw_bytes) % 2 == 0 and raw_bytes[1::2].count(0) >= max(1, len(raw_bytes) // 8):
+        try:
+            decoded = raw_bytes.decode("utf-16-le")
+        except UnicodeDecodeError:
+            decoded = ""
+    if not decoded:
+        try:
+            decoded = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            decoded = raw_bytes.decode("utf-16-le", errors="replace")
+    cleaned = "".join(ch for ch in decoded if ch.isprintable() or ch in "\r\n\t").strip()
+    return cleaned or None
+
+
 @dataclass
 class AnalyzerConfig:
     format_hint: str = "auto"
@@ -49,6 +117,8 @@ class AnalyzerConfig:
     auth_threshold: int = DEFAULT_AUTH_THRESHOLD
     latency_threshold_ms: float = DEFAULT_LATENCY_THRESHOLD_MS
     latency_percentile: float = DEFAULT_LATENCY_PERCENTILE
+    probe_window_seconds: int = 120
+    probe_threshold: int = 3
 
 
 def is_error_event(entry: LogEntry) -> bool:
@@ -64,6 +134,28 @@ def is_auth_failure(entry: LogEntry) -> bool:
         return True
     low = entry.message.lower()
     return any(phrase in low for phrase in _AUTH_FAILURE_PHRASES)
+
+
+def classify_recon_probe(entry: LogEntry) -> Optional[str]:
+    """Return highest-priority probe label across raw, de-obfuscated, and decoded -EncodedCommand text."""
+    haystack = f"{entry.path or ''} {entry.message or ''}".strip()
+    if not haystack:
+        return None
+    variants: List[str] = [haystack]
+    deobf = normalize_obfuscated_command(haystack)
+    if deobf and deobf != haystack:
+        variants.append(deobf)
+    decoded = decode_encoded_ps(deobf or haystack)
+    if decoded:
+        variants.append(decoded)
+    for label, pattern in _RECON_PATTERNS:
+        if any(pattern.search(variant) for variant in variants):
+            return label
+    return None
+
+
+def is_recon_probe(entry: LogEntry) -> bool:
+    return classify_recon_probe(entry) is not None
 
 
 def compute_percentile(sorted_values: List[float], percentile: float) -> float:
@@ -178,9 +270,14 @@ def analyze_paths(
     format_counts: Counter[str] = Counter()
     severity_counts: Counter[str] = Counter()
     error_message_counts: Counter[str] = Counter()
+    ip_sketch = HyperLogLogSketch(precision=8)
 
     error_events: List[Tuple[datetime, str]] = []
     auth_events: List[Tuple[datetime, str]] = []
+    recon_events: List[Tuple[datetime, str]] = []
+    critical_security_evidence: List[str] = []
+    critical_security_titles: List[str] = []
+    critical_security_times: List[datetime] = []
     latency_samples: List[Tuple[float, str, Optional[datetime]]] = []
     timeline_samples: List[Dict[str, str]] = []
 
@@ -199,8 +296,11 @@ def analyze_paths(
 
             redacted_src = redactor.redact(entry.source)
             redacted_msg = redactor.redact(entry.message)
+            decoded_ps = decode_encoded_ps(normalize_obfuscated_command(entry.message or ""))
+            decoded_suffix = f" [decoded: {redactor.redact(decoded_ps)[:160]}]" if decoded_ps else ""
             ip_suffix = ""
             if entry.client_ip:
+                ip_sketch.add(entry.client_ip)
                 if entry.client_ip not in entry.message:
                     redacted_ip = redactor.redact(entry.client_ip)
                     ip_suffix = f" [client={redacted_ip}]"
@@ -211,11 +311,26 @@ def analyze_paths(
             )
             evidence_line = (
                 f"[{ts_str}] ({entry.log_format.value}/{entry.severity.value}) "
-                f"{redacted_src}{ip_suffix}: {redacted_msg}"
+                f"{redacted_src}{ip_suffix}: {redacted_msg}{decoded_suffix}"
             )
 
+            recon_label = classify_recon_probe(entry)
+
+            if entry.event_id in _ANTI_FORENSICS_EVENT_TITLES or recon_label == "defender_tamper":
+                label_title = _ANTI_FORENSICS_EVENT_TITLES.get(entry.event_id or -1, "Defender / Shadow-Copy Tampering Detected")
+                if label_title not in critical_security_titles:
+                    critical_security_titles.append(label_title)
+                if len(critical_security_evidence) < MAX_EVIDENCE_PER_ANOMALY:
+                    critical_security_evidence.append(evidence_line)
+                if entry.timestamp is not None:
+                    critical_security_times.append(entry.timestamp)
+
             if len(timeline_samples) < MAX_TIMELINE_SAMPLES and (
-                is_error_event(entry) or is_auth_failure(entry) or (entry.latency_ms or 0) > cfg.latency_threshold_ms
+                is_error_event(entry)
+                or is_auth_failure(entry)
+                or recon_label is not None
+                or entry.event_id in _ANTI_FORENSICS_EVENT_TITLES
+                or (entry.latency_ms or 0) > cfg.latency_threshold_ms
             ):
                 timeline_samples.append(
                     {
@@ -235,6 +350,9 @@ def analyze_paths(
 
             if is_auth_failure(entry) and entry.timestamp is not None:
                 auth_events.append((entry.timestamp, evidence_line))
+
+            if recon_label is not None and entry.timestamp is not None:
+                recon_events.append((entry.timestamp, f"[probe={recon_label}] {evidence_line}"))
 
             if entry.latency_ms is not None:
                 latency_samples.append((entry.latency_ms, evidence_line, entry.timestamp))
@@ -260,6 +378,31 @@ def analyze_paths(
             severity_label="HIGH",
         )
     )
+    anomalies.extend(
+        _detect_sliding_window_episodes(
+            recon_events,
+            window_seconds=cfg.probe_window_seconds,
+            threshold=cfg.probe_threshold,
+            kind="web_recon_probe",
+            title_prefix="Web Reconnaissance / Attack Probe Burst",
+            severity_label="HIGH",
+        )
+    )
+
+    if critical_security_evidence:
+        anomalies.append(
+            Anomaly(
+                kind="anti_forensics_event",
+                severity="CRITICAL",
+                title=f"Critical Host Security / Anti-Forensics Event ({len(critical_security_evidence)} signal(s))",
+                description="High-signal anti-forensics or defense-tampering activity: " + "; ".join(critical_security_titles),
+                start_time=min(critical_security_times).isoformat() if critical_security_times else None,
+                end_time=max(critical_security_times).isoformat() if critical_security_times else None,
+                count=len(critical_security_evidence),
+                metric_value=float(len(critical_security_evidence)),
+                evidence=critical_security_evidence,
+            )
+        )
 
     # Latency outlier computation
     latency_values = sorted(item[0] for item in latency_samples)
@@ -337,4 +480,5 @@ def analyze_paths(
         latency_stats=latency_stats,
         top_errors=top_errors,
         sample_timeline=timeline_samples,
+        estimated_unique_ips=ip_sketch.estimate(),
     )

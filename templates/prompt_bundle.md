@@ -7,6 +7,7 @@
 - **Generated (UTC):** `$created_at`
 - **Input Files:** `$input_files`
 - **Total Lines:** `$total_lines` (Parsed: `$parsed_lines`, Skipped: `$skipped_lines`)
+- **Estimated Unique Client IPs (HLL O(1) Sketch):** `$estimated_unique_ips`
 - **Format Breakdown:** `$format_breakdown`
 - **Severity Breakdown:** `$severity_breakdown`
 - **Latency Stats:** count=`$lat_count`, min=`$lat_min_ms ms`, avg=`$lat_avg_ms ms`, p95=`$lat_p95_ms ms`, max=`$lat_max_ms ms`, outliers=`$lat_outliers`

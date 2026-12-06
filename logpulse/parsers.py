@@ -554,6 +554,37 @@ def _is_windows_csv_header(first_line: str) -> Optional[Dict[str, int]]:
     return None
 
 
+_MAX_CONTINUATION_LINES = 16
+_MAX_CONTINUATION_CHARS = 4096
+_TRACE_PREFIXES = (
+    "traceback (most recent call last):",
+    "caused by:",
+    "during handling of the above exception",
+    "the above exception was the direct cause",
+    "at ",
+    "... ",
+)
+
+
+def _is_continuation_line(raw_line: str) -> bool:
+    """Return True if raw_line looks like an indented stack frame or traceback continuation."""
+    if not raw_line or not raw_line.strip():
+        return False
+    if raw_line[0] in (" ", "\t"):
+        return True
+    low = raw_line.lstrip().lower()
+    return any(low.startswith(prefix) for prefix in _TRACE_PREFIXES)
+
+
+def _attach_continuation(pending: LogEntry, raw_line: str) -> None:
+    """Merge a multi-line stack/continuation line into an existing LogEntry."""
+    clean_part = raw_line.strip()
+    pending.message = f"{pending.message}\n{clean_part}"
+    pending.raw_line = f"{pending.raw_line}\n{raw_line.rstrip()}"
+    if pending.client_ip is None:
+        pending.client_ip = _extract_ip(clean_part)
+
+
 def iter_parse_file(
     path: Path,
     format_hint: str = "auto",
@@ -614,11 +645,47 @@ def iter_parse_file(
                 yield True, entry
             return
 
-        # Standard line-by-line streaming
+        # Standard line-by-line streaming with stateful multi-line continuation merging
+        pending: Optional[LogEntry] = None
+        cont_lines = 0
+        cont_chars = 0
+
+        def _consume_line(
+            l_num: int,
+            raw_txt: str,
+        ) -> Iterator[Tuple[bool, Optional[LogEntry]]]:
+            nonlocal pending, cont_lines, cont_chars
+            parsed = parse_line(raw_txt, source_file=source_file, line_number=l_num, format_hint=format_hint)
+            if parsed is not None:
+                if pending is not None:
+                    yield True, pending
+                pending = parsed
+                cont_lines = 0
+                cont_chars = 0
+                return
+            if (
+                pending is not None
+                and cont_lines < _MAX_CONTINUATION_LINES
+                and cont_chars + len(raw_txt) <= _MAX_CONTINUATION_CHARS
+                and _is_continuation_line(raw_txt)
+            ):
+                _attach_continuation(pending, raw_txt)
+                cont_lines += 1
+                cont_chars += len(raw_txt.strip())
+                return
+            if pending is not None:
+                yield True, pending
+                pending = None
+                cont_lines = 0
+                cont_chars = 0
+            yield True, None
+
         for p_num, p_line in preamble:
-            yield True, parse_line(p_line, source_file=source_file, line_number=p_num, format_hint=format_hint)
-        yield True, parse_line(header_line, source_file=source_file, line_number=header_line_num, format_hint=format_hint)
+            yield from _consume_line(p_num, p_line)
+        yield from _consume_line(header_line_num, header_line)
         for line_num, line in enumerate(fh, start=header_line_num + 1):
             if not line.strip():
                 continue
-            yield True, parse_line(line, source_file=source_file, line_number=line_num, format_hint=format_hint)
+            yield from _consume_line(line_num, line)
+        if pending is not None:
+            yield True, pending

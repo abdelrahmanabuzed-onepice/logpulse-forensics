@@ -34,12 +34,15 @@ _URL_USERINFO_RE = re.compile(
 )
 
 _AUTH_HEADER_RE = re.compile(
-    r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+)([^\s\"';,}]+)",
+    r"(\b(?:Proxy-)?Authorization[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+)?)"
+    r"(?!(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+\[REDACTED\b|\[REDACTED\b)"
+    r"([^\s\"';,}]+)",
     re.IGNORECASE,
 )
 
 _BEARER_TOKEN_RE = re.compile(
-    r"(\b(?:Bearer|Basic)\s+)([A-Za-z0-9\-._~+/]{6,}=*)",
+    r"(\b(?:Bearer\s+|(?:Basic|Token)\s+(?=(?-i:[A-Za-z0-9\-._~+/=]*(?:[\d_\-~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))))"
+    r"(?!\[REDACTED\b)([A-Za-z0-9\-._~+/]{4,}=*)",
     re.IGNORECASE,
 )
 
@@ -51,19 +54,27 @@ _API_KEY_PREFIX_RE = re.compile(
     r"\b(?:"
     r"sk-proj-[A-Za-z0-9_-]{16,}"
     r"|sk-[A-Za-z0-9_-]{16,}"
-    r"|ghp_[A-Za-z0-9]{16,}"
-    r"|gho_[A-Za-z0-9]{16,}"
-    r"|github_pat_[A-Za-z0-9_]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9_]{12,}"
+    r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|AIza[0-9A-Za-z\-_]{25,}"
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r"|glpat-[A-Za-z0-9_-]{16,}"
+    r"|nvapi-[A-Za-z0-9_-]{12,}"
+    r"|hf_[A-Za-z0-9]{12,}"
+    r"|csk-[A-Za-z0-9_-]{12,}"
+    r"|gsk_[A-Za-z0-9_-]{16,}"
+    r"|pplx-[A-Za-z0-9_-]{16,}"
+    r"|sk-ant-[A-Za-z0-9_-]{16,}"
+    r"|npm_[A-Za-z0-9_-]{16,}"
+    r"|AQ\.[A-Za-z0-9_-]{16,}"
+    r"|SG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r")\b"
 )
 
 _KV_SECRET_RE = re.compile(
     r"(\b(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
-    r"x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
+    r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
     r"auth[_-]token|token|private[_-]key|secret[_-]key|"
     r"db[_-]pass|db[_-]password|authorization)\b[\"']?\s*[:=]\s*)"
     r"(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|([^\s,&;}\"']+))",
@@ -83,6 +94,9 @@ _BRACKETED_IPV6_RE = re.compile(
 
 _UNBRACKETED_IPV6_RE = re.compile(
     r"(?<![A-Za-z0-9_.:\-])([A-Za-z0-9_.\-]*:[A-Za-z0-9_.:\-]*)(?![A-Za-z0-9_.:\-])"
+)
+_WIN_USER_PATH_RE = re.compile(
+    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)"
 )
 
 
@@ -229,6 +243,13 @@ class Redactor:
             raw_val = dq_val if dq_val is not None else (sq_val if sq_val is not None else (bare_val or ""))
             if "[REDACTED-" in raw_val:
                 return match.group(0)
+            if (
+                bare_val is not None
+                and re.search(r"authorization\b", prefix, re.IGNORECASE)
+                and bare_val.lower() in {"bearer", "basic", "token", "apikey", "api-key", "digest", "aws4-hmac-sha256"}
+                and out[match.end():].lstrip().startswith("[REDACTED-")
+            ):
+                return match.group(0)
             self.stats["secret_redactions"] += 1
             if dq_val is not None:
                 return f'{prefix}"[REDACTED-SECRET]"'
@@ -237,6 +258,12 @@ class Redactor:
             return f"{prefix}[REDACTED-SECRET]"
 
         out = _KV_SECRET_RE.sub(_sub_kv, out)
+
+        def _sub_win_user(match: re.Match[str]) -> str:
+            self.stats["secret_redactions"] += 1
+            return f"{match.group(1)}[REDACTED-USER]"
+
+        out = _WIN_USER_PATH_RE.sub(_sub_win_user, out)
 
         def _sub_bracketed_ipv6(match: re.Match[str]) -> str:
             candidate = match.group(1)

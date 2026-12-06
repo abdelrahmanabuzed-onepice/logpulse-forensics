@@ -1,5 +1,9 @@
 # logpulse-forensics
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Runtime-Stdlib_First-34d399)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 A dark **Obsidian & Gold** (`#0f172a` / `#1e293b` / `#d4af37` / `#e2e8f0`) system and server log analyzer & AI-ready diagnostic bundler inspired by `PCMan`'s Log Scanner and `windows-forensics-toolkit`.
 
 Zero external runtime dependencies — pure Python 3.9+ standard library core with streaming parsers, SQLite WAL persistence, and decoupled HTML/Markdown templates.
@@ -47,6 +51,16 @@ python -m logpulse history --db logpulse_out/logpulse.db --limit 10
 pip install -r requirements.txt
 pytest -v
 ```
+
+## Author
+
+**Abdelrahman Abouzed**
+- GitHub Profile: [Abdelrahman Abouzed (`@abdelrahmanabuzed-onepice`)](https://github.com/abdelrahmanabuzed-onepice)
+- Engineering Portfolio: [LogPulse Forensics Overview](https://abdelrahmanabuzed-onepice.github.io/#logpulse-forensics)
+- Related Tools: [Windows Forensics Toolkit](https://github.com/abdelrahmanabuzed-onepice/windows-forensics-toolkit) • [Sysadmin Telemetry Toolkit](https://github.com/abdelrahmanabuzed-onepice/sysadmin-telemetry-toolkit)
+- LinkedIn: [Abdelrahman Abouzed on LinkedIn](https://www.linkedin.com/in/abdelrahman-abouzed/)
+
+**بالعربية:** محلل سجلات السيرفرات ونظام ويندوز بدون تبعيات خارجية لكشف هجمات القوة الغاشمة وحقن الأوامر مع حجب العناوين العامة والأسرار تلقائياً.
 
 ## License
 

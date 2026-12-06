@@ -224,3 +224,82 @@ def test_redacts_hyphen_and_arrow_delimited_ipv6_while_preserving_hyphenated_pri
     assert "upper=[REDACTED-IP]" in once
     assert "upper_priv=FE80::1" in once
     assert redactor.stats["ip_redactions"] == 8
+
+
+def test_redacts_groq_anthropic_sendgrid_and_aq_tokens() -> None:
+    redactor = Redactor()
+    sample = (
+        "groq=gsk_AbCdEfGhIjKlMnOpQrStUv "
+        "claude=sk-ant-api03-1234567890abcdef "
+        "sg=SG.abcdef123456.xyz987654321 "
+        "pplx=pplx-1234567890abcdef1234 "
+        "aq=AQ.1234567890abcdef1234"
+    )
+    scrubbed = redactor.redact(sample)
+    for tok in (
+        "gsk_AbCdEfGhIjKlMnOpQrStUv",
+        "sk-ant-api03-1234567890abcdef",
+        "SG.abcdef123456.xyz987654321",
+        "pplx-1234567890abcdef1234",
+        "AQ.1234567890abcdef1234",
+    ):
+        assert tok not in scrubbed
+    assert scrubbed.count("[REDACTED-API-KEY]") == 5
+    assert redactor.stats["secret_redactions"] >= 5
+
+
+def test_redacts_windows_user_profile_paths_idempotently() -> None:
+    redactor = Redactor()
+    sample = r"Event path C:\Users\abdelrahman\Desktop\secret.log and staging C:\Users\Public\stage.ps1"
+    once = redactor.redact(sample)
+    assert r"C:\Users\[REDACTED-USER]\Desktop\secret.log" in once
+    assert r"C:\Users\Public\stage.ps1" in once
+    assert "abdelrahman" not in once
+    before_stats = dict(redactor.stats)
+    twice = redactor.redact(once)
+    assert twice == once
+    assert redactor.stats == before_stats
+
+
+def test_redacts_forward_slash_win_paths_and_token_auth_idempotently() -> None:
+    redactor = Redactor()
+    sample = "path=C:/Users/abdelrahman/logs/a.txt pub=C:/Users/Public/ok.txt Authorization: Token myTok123456 Token loneTok9876"
+    once = redactor.redact(sample)
+    assert "C:/Users/[REDACTED-USER]/logs/a.txt" in once
+    assert "C:/Users/Public/ok.txt" in once
+    assert "abdelrahman" not in once
+    assert "myTok123456" not in once
+    assert "loneTok9876" not in once
+    before_stats = dict(redactor.stats)
+    twice = redactor.redact(once)
+    assert twice == once
+    assert redactor.stats == before_stats
+
+
+def test_redacts_proxy_auth_raw_auth_prose_safe_basic_and_github_variants() -> None:
+    redactor = Redactor()
+    sample = (
+        "Proxy-Authorization: Basic dXNlcjpwYXNz "
+        "Authorization: rawtok444 "
+        "x-goog-api-key: goog_9988 "
+        "ghs_serviceToken1234 github_pat_1234567890abcd "
+        "Basic docs explain Token bucket limits "
+        r"C:\Users\All Users\Shared\cfg.ini"
+    )
+    once = redactor.redact(sample)
+    assert "Proxy-Authorization: Basic [REDACTED-TOKEN]" in once
+    assert "dXNlcjpwYXNz" not in once
+    assert "Authorization: [REDACTED-TOKEN]" in once
+    assert "rawtok444" not in once
+    assert "goog_9988" not in once
+    assert "ghs_serviceToken1234" not in once
+    assert "github_pat_1234567890abcd" not in once
+    assert "Basic docs explain Token bucket limits" in once
+    assert r"C:\Users\All Users\Shared\cfg.ini" in once
+    before_stats = dict(redactor.stats)
+    twice = redactor.redact(once)
+    assert twice == once
+    assert redactor.stats == before_stats
+
+
+

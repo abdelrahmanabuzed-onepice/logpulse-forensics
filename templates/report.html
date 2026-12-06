@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="author" content="Abdelrahman Abouzed">
+  <meta name="description" content="LogPulse Forensics redacted security & system anomaly report for Nginx/Apache, Syslog, Windows Event CSV, and JSONL logs.">
+  <meta name="robots" content="noindex, nofollow">
   <title>LogPulse Forensics Report — $run_id</title>
   <style>
     :root {
@@ -26,12 +29,15 @@
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
     .container { max-width: 1180px; margin: 0 auto; min-width: 0; }
     header {
       border: 1px solid var(--gold);
       background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
       border-radius: 12px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px rgba(0, 0, 0, 0.3);
       padding: 1.5rem 2rem;
       margin-bottom: 1.5rem;
       display: flex;
@@ -40,7 +46,7 @@
       align-items: center;
       gap: 1rem;
     }
-    .brand { font-size: 1.6rem; font-weight: 700; color: var(--gold); letter-spacing: 0.03em; }
+    .brand { font-size: 1.6rem; font-weight: 700; color: var(--gold); letter-spacing: 0.03em; text-wrap: balance; }
     .subtitle { color: var(--muted); font-size: 0.92rem; margin-top: 0.25rem; }
     .meta-pill {
       background: var(--gold-soft);
@@ -50,6 +56,7 @@
       border-radius: 999px;
       font-size: 0.85rem;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
       max-width: 100%;
       overflow-wrap: anywhere;
       word-break: break-word;
@@ -64,17 +71,19 @@
     .card {
       background-color: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 18px rgba(0, 0, 0, 0.25);
       padding: 1.1rem 1.25rem;
       min-width: 0;
     }
     .card-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
-    .card-value { font-size: 1.75rem; font-weight: 700; color: var(--gold); margin-top: 0.35rem; }
-    .card-sub { color: var(--muted); font-size: 0.82rem; margin-top: 0.25rem; }
+    .card-value { font-size: 1.75rem; font-weight: 700; color: var(--gold); margin-top: 0.35rem; font-variant-numeric: tabular-nums; }
+    .card-sub { color: var(--muted); font-size: 0.82rem; margin-top: 0.25rem; font-variant-numeric: tabular-nums; }
     section {
       background-color: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 6px 18px rgba(0, 0, 0, 0.25);
       padding: 1.25rem 1.5rem;
       margin-bottom: 1.5rem;
     }
@@ -84,6 +93,12 @@
       color: var(--gold);
       border-bottom: 1px solid var(--border);
       padding-bottom: 0.5rem;
+      text-wrap: balance;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
     }
     .anomaly {
       background: var(--surface-alt);
@@ -106,6 +121,14 @@
       background: var(--gold-soft);
       color: var(--gold);
       border: 1px solid var(--gold);
+      font-variant-numeric: tabular-nums;
+      transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+        border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .badge-fact {
+      color: var(--ok);
+      border-color: var(--ok);
+      background: rgba(52, 211, 153, 0.12);
     }
     .badge-CRITICAL { color: var(--danger); border-color: var(--danger); background: rgba(248, 113, 113, 0.14); }
     .badge-HIGH { color: var(--warn); border-color: var(--warn); background: rgba(251, 191, 36, 0.14); }
@@ -113,6 +136,7 @@
     pre, code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
     }
     code { overflow-wrap: anywhere; word-break: break-word; }
     pre {
@@ -134,6 +158,7 @@
       border-bottom: 1px solid var(--border);
       overflow-wrap: anywhere;
       word-break: break-word;
+      font-variant-numeric: tabular-nums;
     }
     th { color: var(--gold); font-weight: 600; }
     .muted { color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
@@ -147,13 +172,23 @@
       font-size: 0.9rem;
     }
     footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 2rem; overflow-wrap: anywhere; word-break: break-word; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+    @media print {
+      body { padding: 0.75rem; }
+      header, section, .card { break-inside: avoid; box-shadow: none; }
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <div>
-        <div class="brand">LOGPULSE FORENSICS</div>
+        <h1 class="brand" style="margin:0;">LOGPULSE FORENSICS</h1>
         <div class="subtitle">Obsidian &amp; Gold System/Server Forensic Report &bull; Generated $created_at</div>
       </div>
       <div class="meta-pill">RUN: $run_id</div>
@@ -182,17 +217,17 @@
       <div class="card">
         <div class="card-label">Redactions Applied</div>
         <div class="card-value">$total_redactions</div>
-        <div class="card-sub">IPs: $ip_redactions &bull; Secrets/Tokens: $secret_token_redactions</div>
+        <div class="card-sub">IPs: $ip_redactions &bull; Secrets/Tokens: $secret_token_redactions &bull; Unique IPs (HLL): $estimated_unique_ips</div>
       </div>
     </div>
 
     <section>
-      <h2>Detected Anomalies</h2>
+      <h2>Detected Anomalies <span class="badge badge-MEDIUM">HEURISTIC ALERTS</span></h2>
       $anomalies_html
     </section>
 
     <section>
-      <h2>Format &amp; Severity Breakdown</h2>
+      <h2>Format &amp; Severity Breakdown <span class="badge badge-fact">OBSERVED FACTS</span></h2>
       <div class="grid">
         <div class="table-wrap">
           <table>
@@ -210,7 +245,7 @@
     </section>
 
     <section>
-      <h2>Top Error Signatures (Redacted)</h2>
+      <h2>Top Error Signatures (Redacted) <span class="badge badge-fact">OBSERVED FACTS</span></h2>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Count</th><th>Error Signature</th></tr></thead>
@@ -220,7 +255,7 @@
     </section>
 
     <section>
-      <h2>Critical Event Timeline Sample</h2>
+      <h2>Critical Event Timeline Sample <span class="badge badge-fact">OBSERVED FACTS</span></h2>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Timestamp</th><th>Format</th><th>Severity</th><th>Source</th><th>Message</th></tr></thead>

@@ -44,7 +44,7 @@ def render_html_report(summary: AnalysisSummary, templates_dir: Path = TEMPLATES
                 f'<div class="anomaly sev-{html.escape(sev)}">'
                 f'  <div class="anomaly-header">'
                 f'    <span class="anomaly-title">{html.escape(str(anom["title"]))}</span>'
-                f'    <span class="badge badge-{html.escape(sev)}">{html.escape(sev)} &bull; {html.escape(str(anom["kind"]))}</span>'
+                f'    <span class="badge badge-{html.escape(sev)} badge-heuristic">HEURISTIC &bull; {html.escape(sev)} &bull; {html.escape(str(anom["kind"]))}</span>'
                 f'  </div>'
                 f'  <p class="muted">{html.escape(str(anom["description"]))}</p>'
                 f'  <pre>{html.escape(ev_lines)}</pre>'
@@ -98,6 +98,7 @@ def render_html_report(summary: AnalysisSummary, templates_dir: Path = TEMPLATES
         max_ms=html.escape(f'{float(lat.get("max_ms", 0.0)):.1f}'),
         outlier_count=html.escape(str(int(lat.get("outlier_count", 0)))),
         total_redactions=html.escape(str(ip_red + sec_tok_red)),
+        estimated_unique_ips=html.escape(str(int(safe.get("estimated_unique_ips", 0)))),
         ip_redactions=html.escape(str(ip_red)),
         secret_token_redactions=html.escape(str(sec_tok_red)),
         anomalies_html=anomalies_html,
@@ -170,6 +171,7 @@ def render_prompt_bundle(summary: AnalysisSummary, templates_dir: Path = TEMPLAT
         lat_p95_ms=f'{float(lat.get("p95_ms", 0.0)):.2f}',
         lat_max_ms=f'{float(lat.get("max_ms", 0.0)):.2f}',
         lat_outliers=int(lat.get("outlier_count", 0)),
+        estimated_unique_ips=int(safe.get("estimated_unique_ips", 0)),
         ip_redactions=int(red.get("ip_redactions", 0)),
         secret_redactions=int(red.get("secret_redactions", 0)),
         token_redactions=int(red.get("token_redactions", 0)),
