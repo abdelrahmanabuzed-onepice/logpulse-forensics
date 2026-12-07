@@ -44,8 +44,10 @@ _AUTH_FAILURE_PHRASES = (
 
 
 _RECON_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("lsass_credential_dump", re.compile(r"(?i)(?:procdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass|rundll32(?:\.exe)?\b[^\r\n]*comsvcs\.dll[^\r\n]*minidump|sekurlsa::|\bmimikatz\b|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|system|security)\b)")),
-    ("defender_tamper", re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+.*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+.*recoveryenabled\s+no)")),
+    ("lsass_credential_dump", re.compile(r"(?i)(?:procdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass|rundll32(?:\.exe)?\b[^\r\n]*comsvcs\.dll[^\r\n]*minidump|sekurlsa::|\bmimikatz\b|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|system|security)\b|ntdsutil(?:\.exe)?\b[^\r\n]*\bifm\b|vssadmin(?:\.exe)?\s+create\s+shadow\b)")),
+    ("defender_tamper", re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+.*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+.*recoveryenabled\s+no|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+set\s+[^\r\n]*state\s+off)")),
+    ("wmi_persistence", re.compile(r"(?i)\b(?:__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding)\b")),
+    ("log4j_jndi_probe", re.compile(r"(?i)\$\{jndi:(?:ldap|ldaps|rmi|dns|iiop|nis)://")),
     ("ssrf_cloud_metadata", re.compile(r"(?i)(?:(?:::ffff:)?169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|/latest/meta-data\b|metadata\.google\.internal\b|metadata\.goog\b|instance-data\b)")),
     ("sensitive_file_probe", re.compile(r"(?i)(?:/\.env\b|/\.git/|/wp-config|/web\.config|/\.htpasswd|/\.aws/credentials|/id_rsa|/actuator/env|/phpinfo(?:\.php)?)")),
     ("path_traversal", re.compile(r"(?i)(?:\.\./|\.\.%2f|%2e%2e/|/etc/passwd\b|win\.ini\b)")),
@@ -66,9 +68,18 @@ _ANTI_FORENSICS_EVENT_TITLES: Dict[int, str] = {
     1102: "Windows Security Audit Log Cleared (Event 1102)",
     1100: "Windows Event Log Service Shutdown (Event 1100)",
     104: "Windows System Event Log Cleared (Event 104)",
+    5001: "Microsoft Defender Real-Time Protection Disabled (Event 5001)",
+    5007: "Microsoft Defender Configuration Changed (Event 5007)",
+    1116: "Microsoft Defender Malware Detection Alert (Event 1116)",
     4697: "Service Installed in System Security Log (Event 4697)",
     4720: "Local User Account Created (Event 4720)",
+    4728: "Privilege Escalation: User Added to Global Security Group (Event 4728)",
     4732: "Privilege Escalation: User Added to Security Group (Event 4732)",
+}
+_CRITICAL_RECON_TITLES: Dict[str, str] = {
+    "defender_tamper": "Defender / Shadow-Copy / Event-Log Tampering Detected",
+    "lsass_credential_dump": "LSASS / Credential Store Dump Activity Detected",
+    "wmi_persistence": "Fileless WMI Event Subscription Persistence Detected",
 }
 
 
@@ -316,8 +327,11 @@ def analyze_paths(
 
             recon_label = classify_recon_probe(entry)
 
-            if entry.event_id in _ANTI_FORENSICS_EVENT_TITLES or recon_label == "defender_tamper":
-                label_title = _ANTI_FORENSICS_EVENT_TITLES.get(entry.event_id or -1, "Defender / Shadow-Copy Tampering Detected")
+            if entry.event_id in _ANTI_FORENSICS_EVENT_TITLES or recon_label in _CRITICAL_RECON_TITLES:
+                label_title = _ANTI_FORENSICS_EVENT_TITLES.get(
+                    entry.event_id or -1,
+                    _CRITICAL_RECON_TITLES.get(recon_label or "", "Critical Host Security Signal"),
+                )
                 if label_title not in critical_security_titles:
                     critical_security_titles.append(label_title)
                 if len(critical_security_evidence) < MAX_EVIDENCE_PER_ANOMALY:

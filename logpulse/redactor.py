@@ -52,20 +52,18 @@ _JWT_RE = re.compile(
 
 _API_KEY_PREFIX_RE = re.compile(
     r"\b(?:"
-    r"sk-proj-[A-Za-z0-9_-]{16,}"
-    r"|sk-[A-Za-z0-9_-]{16,}"
+    r"sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}"
     r"|gh[pousr]_[A-Za-z0-9_]{12,}"
     r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|AKIA[0-9A-Z]{16}"
-    r"|AIza[0-9A-Za-z\-_]{25,}"
+    r"|AIza[0-9A-Za-z\-_]{16,}"
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r"|glpat-[A-Za-z0-9_-]{16,}"
     r"|nvapi-[A-Za-z0-9_-]{12,}"
     r"|hf_[A-Za-z0-9]{12,}"
     r"|csk-[A-Za-z0-9_-]{12,}"
-    r"|gsk_[A-Za-z0-9_-]{16,}"
-    r"|pplx-[A-Za-z0-9_-]{16,}"
-    r"|sk-ant-[A-Za-z0-9_-]{16,}"
+    r"|gsk_[A-Za-z0-9_-]{12,}"
+    r"|pplx-[A-Za-z0-9_-]{12,}"
     r"|npm_[A-Za-z0-9_-]{16,}"
     r"|AQ\.[A-Za-z0-9_-]{16,}"
     r"|SG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
@@ -97,6 +95,9 @@ _UNBRACKETED_IPV6_RE = re.compile(
 )
 _WIN_USER_PATH_RE = re.compile(
     r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)"
+)
+_LINUX_HOME_PATH_RE = re.compile(
+    r"(/home/)(?!\[REDACTED-USER\])([^/\s\\:*?\"<>|\r\n]+)"
 )
 
 
@@ -264,6 +265,7 @@ class Redactor:
             return f"{match.group(1)}[REDACTED-USER]"
 
         out = _WIN_USER_PATH_RE.sub(_sub_win_user, out)
+        out = _LINUX_HOME_PATH_RE.sub(_sub_win_user, out)
 
         def _sub_bracketed_ipv6(match: re.Match[str]) -> str:
             candidate = match.group(1)

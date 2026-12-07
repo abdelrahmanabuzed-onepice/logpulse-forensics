@@ -302,4 +302,20 @@ def test_redacts_proxy_auth_raw_auth_prose_safe_basic_and_github_variants() -> N
     assert redactor.stats == before_stats
 
 
+def test_redacts_linux_home_paths_and_12char_provider_keys_idempotently() -> None:
+    redactor = Redactor()
+    sample = (
+        "home=/home/abdelrahman/.ssh/id_ed25519 "
+        "k1=sk-live-AbCdEf123456 k2=gsk_AbCdEf123456 k3=pplx-AbCdEf123456 k4=AIzaAbCdEf1234567890"
+    )
+    once = redactor.redact(sample)
+    assert "/home/[REDACTED-USER]/.ssh/id_ed25519" in once
+    for leaked in ("abdelrahman", "sk-live-AbCdEf123456", "gsk_AbCdEf123456", "pplx-AbCdEf123456", "AIzaAbCdEf1234567890"):
+        assert leaked not in once
+    before_stats = dict(redactor.stats)
+    twice = redactor.redact(once)
+    assert twice == once
+    assert redactor.stats == before_stats
+
+
 
