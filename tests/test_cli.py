@@ -151,3 +151,24 @@ def test_cli_directory_recursive_and_fail_on_anomalies(tmp_path: Path) -> None:
     assert proc_nonrec.returncode == 0, proc_nonrec.stderr
     payload_nonrec = json.loads(proc_nonrec.stdout)
     assert len(payload_nonrec["input_files"]) == 1
+
+
+def test_cli_rejects_nan_latency_and_scrubs_error_paths(capsys) -> None:
+    from logpulse.cli import main
+
+    rc_nan = main(["analyze", str(FIXTURES / "app_events.jsonl"), "--latency-ms", "nan"])
+    assert rc_nan == 2
+    assert "finite non-negative" in capsys.readouterr().err
+
+    rc_missing = main(["analyze", r"C:\Users\Abdelrahman\missing_trace.log"])
+    assert rc_missing == 2
+    err = capsys.readouterr().err
+    assert "Abdelrahman" not in err
+    assert "[REDACTED-USER]" in err
+
+    rc_hist = main(["history", "--db", r"C:\Users\Abdelrahman\nope.db"])
+    assert rc_hist == 2
+    hist_err = capsys.readouterr().err
+    assert "Abdelrahman" not in hist_err
+    assert "[REDACTED-USER]" in hist_err
+

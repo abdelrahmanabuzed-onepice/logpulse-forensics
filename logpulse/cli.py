@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -38,6 +39,17 @@ def _parse_extensions(raw: str) -> Tuple[str, ...]:
     return tuple(exts) or DEFAULT_LOG_EXTENSIONS
 
 
+def _is_symlink_or_reparse(path: Path) -> bool:
+    """Return True if path is a symlink or a Windows NTFS reparse point / junction."""
+    if path.is_symlink():
+        return True
+    try:
+        attrs = getattr(path.lstat(), "st_file_attributes", 0)
+        return bool(attrs & 0x400)
+    except OSError:
+        return False
+
+
 def resolve_input_paths(
     raw_paths: Iterable[str],
     *,
@@ -52,7 +64,7 @@ def resolve_input_paths(
         p = Path(raw)
         if not p.exists():
             raise FileNotFoundError(f"log path not found: {p}")
-        if p.is_symlink():
+        if _is_symlink_or_reparse(p):
             continue
         if p.is_file():
             rp = p.resolve()
@@ -63,10 +75,10 @@ def resolve_input_paths(
         if p.is_dir():
             if recursive:
                 for root, dirs, files in os.walk(p, followlinks=False):
-                    dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())
+                    dirs[:] = sorted(d for d in dirs if not _is_symlink_or_reparse(Path(root) / d))
                     for fname in sorted(files):
                         candidate = Path(root) / fname
-                        if candidate.is_symlink():
+                        if _is_symlink_or_reparse(candidate):
                             continue
                         if candidate.suffix.lower() in extensions:
                             rc = candidate.resolve()
@@ -75,7 +87,7 @@ def resolve_input_paths(
                                 resolved.append(candidate)
             else:
                 for candidate in sorted(p.iterdir(), key=lambda x: x.name.lower()):
-                    if candidate.is_symlink() or not candidate.is_file():
+                    if _is_symlink_or_reparse(candidate) or not candidate.is_file():
                         continue
                     if candidate.suffix.lower() in extensions:
                         rc = candidate.resolve()
@@ -155,8 +167,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
     if args.probe_window <= 0 or args.probe_threshold <= 0:
         print("Error: --probe-window and --probe-threshold must be positive integers.", file=sys.stderr)
         return 2
-    if args.latency_ms < 0:
-        print("Error: --latency-ms must be non-negative.", file=sys.stderr)
+    if not math.isfinite(args.latency_ms) or args.latency_ms < 0:
+        print("Error: --latency-ms must be a finite non-negative number.", file=sys.stderr)
         return 2
 
     extensions = _parse_extensions(args.extensions)
@@ -167,7 +179,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
             extensions=extensions,
         )
     except FileNotFoundError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(Redactor().redact(f"Error: {exc}"), file=sys.stderr)
         return 2
 
     if not input_paths:
@@ -228,7 +240,7 @@ def _run_history(args: argparse.Namespace) -> int:
         return 2
     db_path = Path(args.db)
     if not db_path.exists():
-        print(f"Error: database not found: {db_path}", file=sys.stderr)
+        print(Redactor().redact(f"Error: database not found: {db_path}"), file=sys.stderr)
         return 2
     store = SummaryStore(db_path)
     runs = store.list_runs(limit=args.limit)

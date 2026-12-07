@@ -137,6 +137,9 @@ class SummaryStore:
 
     def list_runs(self, limit: int = 20) -> List[Dict[str, Any]]:
         """List recent analysis runs ordered newest-first."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        bounded_limit = min(int(limit), 1000)
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -147,7 +150,7 @@ class SummaryStore:
                 ORDER BY created_at DESC
                 LIMIT ?
                 """,
-                (int(limit),),
+                (bounded_limit,),
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

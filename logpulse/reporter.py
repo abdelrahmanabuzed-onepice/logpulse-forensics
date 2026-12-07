@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
+import re
 from string import Template
 from typing import Any, Dict, List
 
@@ -26,6 +27,12 @@ def _render_kv_rows(mapping: Dict[str, Any], empty_label: str = "None") -> str:
     for k, v in mapping.items():
         rows.append(f"<tr><td>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>")
     return "\n".join(rows)
+
+
+def _md_inline(value: object) -> str:
+    """Flatten newlines and replace backticks so inline Markdown code spans cannot break out."""
+    text = re.sub(r"[\r\n]+", " ", str(value if value is not None else ""))
+    return text.replace("`", "'")
 
 
 def render_html_report(summary: AnalysisSummary, templates_dir: Path = TEMPLATES_DIR) -> str:
@@ -123,12 +130,12 @@ def render_prompt_bundle(summary: AnalysisSummary, templates_dir: Path = TEMPLAT
     if anomalies:
         anom_parts = []
         for idx, anom in enumerate(anomalies, start=1):
-            ev_lines = "\n".join(f"  - `{line}`" for line in anom.get("evidence", []))
+            ev_lines = "\n".join(f"  - `{_md_inline(line)}`" for line in anom.get("evidence", []))
             anom_parts.append(
-                f"### 2.{idx} [{anom['severity']}] {anom['title']}\n"
-                f"- **Kind:** `{anom['kind']}`\n"
-                f"- **Window:** `{anom.get('start_time')}` -> `{anom.get('end_time')}`\n"
-                f"- **Summary:** {anom['description']}\n"
+                f"### 2.{idx} [{_md_inline(anom['severity'])}] {_md_inline(anom['title'])}\n"
+                f"- **Kind:** `{_md_inline(anom['kind'])}`\n"
+                f"- **Window:** `{_md_inline(anom.get('start_time'))}` -> `{_md_inline(anom.get('end_time'))}`\n"
+                f"- **Summary:** {_md_inline(anom['description'])}\n"
                 f"- **Evidence:**\n{ev_lines}"
             )
         anomalies_section = "\n\n".join(anom_parts)
@@ -138,7 +145,7 @@ def render_prompt_bundle(summary: AnalysisSummary, templates_dir: Path = TEMPLAT
     top_errors: List[Dict[str, Any]] = safe["top_errors"]
     if top_errors:
         top_errors_section = "\n".join(
-            f"- `({item['count']}x)` `{item['signature']}`" for item in top_errors
+            f"- `({item['count']}x)` `{_md_inline(item['signature'])}`" for item in top_errors
         )
     else:
         top_errors_section = "_No error events observed._"
@@ -146,8 +153,8 @@ def render_prompt_bundle(summary: AnalysisSummary, templates_dir: Path = TEMPLAT
     timeline: List[Dict[str, Any]] = safe["sample_timeline"]
     if timeline:
         timeline_section = "\n".join(
-            f"- `[{item.get('timestamp', '')}]` **{item.get('severity', '')}** "
-            f"({item.get('format', '')}/{item.get('source', '')}): `{item.get('message', '')}`"
+            f"- `[{_md_inline(item.get('timestamp', ''))}]` **{_md_inline(item.get('severity', ''))}** "
+            f"({_md_inline(item.get('format', ''))}/{_md_inline(item.get('source', ''))}): `{_md_inline(item.get('message', ''))}`"
             for item in timeline
         )
     else:
@@ -253,8 +260,10 @@ def render_sarif_report(summary: AnalysisSummary) -> Dict[str, Any]:
                 }
             )
 
-        ev = " | ".join(str(x) for x in (anom.get("evidence") or [])[:3])
-        msg_text = f"{title}: {desc}" + (f" [Evidence: {ev}]" if ev else "")
+        ev = " | ".join(re.sub(r"[\r\n]+", " ", str(x)) for x in (anom.get("evidence") or [])[:3])
+        clean_title = re.sub(r"[\r\n]+", " ", title)
+        clean_desc = re.sub(r"[\r\n]+", " ", desc)
+        msg_text = f"{clean_title}: {clean_desc}" + (f" [Evidence: {ev}]" if ev else "")
         results.append(
             {
                 "ruleId": rule_id,

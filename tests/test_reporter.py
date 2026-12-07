@@ -55,3 +55,20 @@ def test_export_bundle_html_markdown_json_and_xss_safety(tmp_path: Path) -> None
     assert "pw123" not in sarif_text
     assert "8.8.8.8" not in sarif_text
     assert "[REDACTED-IP]" in sarif_text or '"results": []' in sarif_text
+
+
+def test_markdown_bundle_sanitizes_backticks_and_newlines(tmp_path: Path) -> None:
+    from logpulse.reporter import render_prompt_bundle
+
+    injected_log = tmp_path / "md_inject.jsonl"
+    injected_log.write_text(
+        '{"timestamp": "2026-12-07T08:00:00Z", "level": "ERROR", "service": "api`srv", '
+        '"message": "bad `backtick`\\nheading injection probe"}\n',
+        encoding="utf-8",
+    )
+    summary = analyze_paths([injected_log])
+    md = render_prompt_bundle(summary)
+    assert "`backtick`" not in md
+    assert "api`srv" not in md
+    assert "'backtick'" in md
+

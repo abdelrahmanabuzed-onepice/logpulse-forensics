@@ -72,3 +72,10 @@ def test_sqlite_wal_concurrent_writes(tmp_path: Path) -> None:
     assert errors == []
     runs = SummaryStore(db_path).list_runs(limit=50)
     assert len(runs) == 20
+
+    import pytest
+    store = SummaryStore(db_path)
+    for bad_limit in (0, -5, True):
+        with pytest.raises(ValueError):
+            store.list_runs(limit=bad_limit)
+

@@ -60,18 +60,21 @@ _API_KEY_PREFIX_RE = re.compile(
     r"|xox[baprs]-[0-9A-Za-z-]{10,}"
     r"|glpat-[A-Za-z0-9_-]{16,}"
     r"|nvapi-[A-Za-z0-9_-]{12,}"
-    r"|hf_[A-Za-z0-9]{12,}"
+    r"|hf_[A-Za-z0-9_-]{12,}"
     r"|csk-[A-Za-z0-9_-]{12,}"
     r"|gsk_[A-Za-z0-9_-]{12,}"
     r"|pplx-[A-Za-z0-9_-]{12,}"
     r"|npm_[A-Za-z0-9_-]{16,}"
-    r"|AQ\.[A-Za-z0-9_-]{16,}"
-    r"|SG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|AQ\.[A-Za-z0-9_-]{12,}"
+    r"|SG\.[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{4,})?"
     r")\b"
 )
 
 _KV_SECRET_RE = re.compile(
-    r"(\b(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
+    r"(--(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
+    r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
+    r"auth[_-]token|token|private[_-]key|secret[_-]key|db[_-]pass|db[_-]password)\s+"
+    r"|\b(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
     r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
     r"auth[_-]token|token|private[_-]key|secret[_-]key|"
     r"db[_-]pass|db[_-]password|authorization)\b[\"']?\s*[:=]\s*)"
@@ -94,10 +97,10 @@ _UNBRACKETED_IPV6_RE = re.compile(
     r"(?<![A-Za-z0-9_.:\-])([A-Za-z0-9_.\-]*:[A-Za-z0-9_.:\-]*)(?![A-Za-z0-9_.:\-])"
 )
 _WIN_USER_PATH_RE = re.compile(
-    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)"
+    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|<USER>|\[REDACTED-USER\])(?:[\\/;>\"']|$))([^\\/:*?\"<>|\r\n';]+)"
 )
 _LINUX_HOME_PATH_RE = re.compile(
-    r"(/home/)(?!\[REDACTED-USER\])([^/\s\\:*?\"<>|\r\n]+)"
+    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|;|>|$))([^/\s\\:*?\"<>|\r\n';]+)"
 )
 
 

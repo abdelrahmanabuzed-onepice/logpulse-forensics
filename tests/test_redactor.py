@@ -318,4 +318,25 @@ def test_redacts_linux_home_paths_and_12char_provider_keys_idempotently() -> Non
     assert redactor.stats == before_stats
 
 
+def test_redacts_cli_flag_secrets_12char_aq_sg_hf_and_semicolon_path_boundaries() -> None:
+    redactor = Redactor()
+    sample = (
+        "--api-key cliSecret99 --password qSec88 "
+        "aq=AQ.Abcdef123456 sg=SG.Abcdef123456 hf=hf_ab-cd_123456 "
+        r"win=C:\Users\Abdelrahman;cmd=ok nix=/home/abdelrahman;id "
+        "Token bucket ok"
+    )
+    once = redactor.redact(sample)
+    assert once.startswith("--api-key [REDACTED-SECRET] --password [REDACTED-SECRET]")
+    for leaked in ("cliSecret99", "qSec88", "AQ.Abcdef123456", "SG.Abcdef123456", "hf_ab-cd_123456", "Abdelrahman", "abdelrahman"):
+        assert leaked not in once
+    assert r"C:\Users\[REDACTED-USER];cmd=ok" in once
+    assert "/home/[REDACTED-USER];id" in once
+    assert "Token bucket ok" in once
+    before_stats = dict(redactor.stats)
+    assert redactor.redact(once) == once
+    assert redactor.stats == before_stats
+
+
+
 
