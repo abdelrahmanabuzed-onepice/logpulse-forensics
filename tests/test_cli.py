@@ -172,3 +172,48 @@ def test_cli_rejects_nan_latency_and_scrubs_error_paths(capsys) -> None:
     assert "Abdelrahman" not in hist_err
     assert "[REDACTED-USER]" in hist_err
 
+
+def test_cli_cp1252_console_survives_arabic_logs_and_writes_utf8_reports(tmp_path: Path) -> None:
+    import os
+
+    bom_arabic = tmp_path / "arabic_bom.jsonl"
+    bom_arabic.write_bytes(
+        b"\xef\xbb\xbf"
+        + '{"timestamp":"2026-12-07T10:30:00Z","level":"ERROR","service":"auth","message":"فشل تسجيل الدخول من 203.0.113.99"}\n'.encode("utf-8")
+    )
+    out_dir = tmp_path / "ar_out"
+    db_path = tmp_path / "ar_store.db"
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "logpulse",
+            "analyze",
+            str(bom_arabic),
+            "--out-dir",
+            str(out_dir),
+            "--db",
+            str(db_path),
+            "--json-stdout",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="cp1252",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    stdout_payload = json.loads(proc.stdout)
+    assert stdout_payload["parsed_lines"] == 1
+    report_html = (out_dir / "report.html").read_text(encoding="utf-8")
+    summary_json = (out_dir / "summary.json").read_text(encoding="utf-8")
+    assert "فشل تسجيل الدخول" in report_html
+    assert "فشل تسجيل الدخول" in summary_json
+    assert "203.0.113.99" not in report_html
+    assert "203.0.113.99" not in summary_json
+    assert "[REDACTED-IP]" in summary_json
+

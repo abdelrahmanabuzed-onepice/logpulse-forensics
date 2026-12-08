@@ -44,58 +44,85 @@ _AUTH_FAILURE_PHRASES = (
 
 
 _RECON_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("lsass_credential_dump", re.compile(r"(?i)(?:procdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass|rundll32(?:\.exe)?\b[^\r\n]*comsvcs\.dll[^\r\n]*minidump|sekurlsa::|\bmimikatz\b|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|system|security)\b|ntdsutil(?:\.exe)?\b[^\r\n]*\bifm\b|vssadmin(?:\.exe)?\s+create\s+shadow\b)")),
-    ("defender_tamper", re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+.*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+.*recoveryenabled\s+no|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+set\s+[^\r\n]*state\s+off)")),
+    ("lsass_credential_dump", re.compile(r"(?i)(?:procdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass|rundll32(?:\.exe)?\b[^\r\n]*comsvcs\.dll[^\r\n]*minidump|sekurlsa::|\bmimikatz\b|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|system|security)\b|ntdsutil(?:\.exe)?\b[^\r\n]*\bifm\b|vssadmin(?:\.exe)?\s+create\s+shadow\b|reg(?:\.exe)?\s+add\s+[^\r\n]*\\Control\\SecurityProviders\\WDigest[^\r\n]*UseLogonCredential\s+/t\s+REG_DWORD\s+/d\s+1\b|reg(?:\.exe)?\s+add\s+[^\r\n]*\\Control\\Lsa[^\r\n]*RunAsPPL\s+/t\s+REG_DWORD\s+/d\s+0\b)")),
+    ("defender_tamper", re.compile(r"(?i)(?:\b(?:Set-MpPreference\s+.*-(?:Disable(?:Realtime|Behavior|IOAV)Monitoring|Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ArchiveScanning|ScriptScanning)|PUAProtection\s+(?:0|Disabled)\b|EnableControlledFolderAccess\s+(?:0|Disabled)\b|MAPSReporting\s+0|SubmitSamplesConsent\s+2)|Add-MpPreference\s+.*-Exclusion(?:Path|Process|Extension|IpAddress)|Stop-Service\s+[^\r\n]*WinDefend|sc(?:\.exe)?\s+(?:stop|config)\s+WinDefend|taskkill(?:\.exe)?\s+[^\r\n]*MsMpEng\.exe|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+.*recoveryenabled\s+no|wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+set\s+[^\r\n]*state\s+off)|reg(?:\.exe)?\s+add\s+[^\r\n]*Windows\s+Defender[^\r\n]*\b(?:Disable(?:RealtimeMonitoring|AntiSpyware|BehaviorMonitoring|IOAVProtection|ScriptScanning|ArchiveScanning)|TamperProtection)\b)")),
     ("wmi_persistence", re.compile(r"(?i)\b(?:__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding)\b")),
     ("log4j_jndi_probe", re.compile(r"(?i)\$\{jndi:(?:ldap|ldaps|rmi|dns|iiop|nis)://")),
-    ("ssrf_cloud_metadata", re.compile(r"(?i)(?:(?:::ffff:)?169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|/latest/meta-data\b|metadata\.google\.internal\b|metadata\.goog\b|instance-data\b)")),
-    ("sensitive_file_probe", re.compile(r"(?i)(?:/\.env\b|/\.git/|/wp-config|/web\.config|/\.htpasswd|/\.aws/credentials|/id_rsa|/actuator/env|/phpinfo(?:\.php)?)")),
+    ("ssrf_cloud_metadata", re.compile(r"(?i)(?:(?:::ffff:)?(?:169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|168\.63\.129\.16|192\.0\.0\.192)|fd00:ec2::254|\b0xa9fea9fe\b|\b2852039166\b|\b0251\.0376\.0251\.0376\b|/latest/meta-data\b|/computeMetadata/v1\b|/metadata/instance\b|metadata\.google\.internal\b|metadata\.azure\.internal\b|metadata\.tencentyun\.com\b|metadata\.goog\b|instance-data\b)")),
+    ("lolbin_staging_exec", re.compile(r"(?i)(?:ms-appinstaller:|ms-msdt:|ms-cxh:|ms-cxh-full:|ms-officecmd:|search-ms:|powershell:|jscript:|\b(?:certutil(?:\.exe)?\s+.*-urlcache|mshta(?:\.exe)?\s+https?:|bitsadmin(?:\.exe)?\s+.*\/transfer|regsvr32(?:\.exe)?\s+.*(?:/i:|-i:)|rundll32(?:\.exe)?\s+.*(?:javascript:|http)|wmic(?:\.exe)?\s+process\s+call\s+create|installutil(?:\.exe)?\s+.*\/logfile|cmstp(?:\.exe)?\s+\/s\b|forfiles(?:\.exe)?\s+.*\/c\s+|schtasks(?:\.exe)?\s+/create|msbuild(?:\.exe)?\s+.*(?:https?:|\\temp\\|\.csproj|\.proj\b)|csc(?:\.exe)?\s+.*-out:|odbcconf(?:\.exe)?\s+.*regsvr|pcalua(?:\.exe)?\s+.*-a\b|mavinject(?:\.exe)?\s+.*\/injectrunning|syncappvpublishingserver(?:\.exe)?\b|reg(?:\.exe)?\s+add\s+[^\r\n]*\\(?:Run|RunOnce)\b|sc(?:\.exe)?\s+(?:create|config)\s+[^\r\n]*binpath=|net(?:\.exe)?\s+(?:user\b[^\r\n]*\/add|localgroup\s+administrators\b[^\r\n]*\/add)))")),
+    ("amsi_bypass", re.compile(r"(?i)\b(?:amsiInitFailed|AmsiUtils|AmsiScanBuffer|amsiContext|Set-ExecutionPolicy\s+(?:Unrestricted|Bypass))\b")),
+    ("network_tunneling", re.compile(r"(?i)\b(?:netsh(?:\.exe)?\s+interface\s+portproxy\s+add\b|(?:chisel|plink)(?:\.exe)?\b[^\r\n]*\s-[RL]\s|ssh(?:\.exe)?\b[^\r\n]*\s-[RLD]\s|Net\.Sockets\.TCPClient\b)")),
+    ("sensitive_file_probe", re.compile(r"(?i)(?:/\.env\b|/\.git/|/\.DS_Store\b|/docker-compose\.ya?ml\b|/server-status\b|/wp-config|/web\.config|/\.htpasswd|/\.aws/credentials|/id_(?:rsa|ed25519)|/actuator/env|/phpinfo(?:\.php)?)")),
     ("path_traversal", re.compile(r"(?i)(?:\.\./|\.\.%2f|%2e%2e/|/etc/passwd\b|win\.ini\b)")),
     ("admin_scanner_sweep", re.compile(r"(?i)(?:/wp-login\.php|/wp-admin\b|/phpmyadmin\b|/xmlrpc\.php|/cgi-bin/|/shell\.php|/cmd\.php)")),
-    ("sqli_probe", re.compile(r"(?i)\bunion(?:\s+|%20|\+)select\b")),
+    ("sqli_probe", re.compile(r"(?i)(?:\bunion(?:\s+|%20|\+)select\b|(?:'|%27)(?:\s|%20|\+)*(?:or|and)(?:\s|%20|\+)+(?:(?:'|%27)([a-z0-9]{1,8})(?:'|%27)\s*=\s*(?:'|%27)\1(?:'|%27)?|1\s*=\s*1\b)|\bor(?:\s|%20|\+)+1\s*=\s*1\s*(?:--|\#|/\*)|\b(?:waitfor\s+delay\b|benchmark\(|sleep\()|\binformation_schema\.(?:tables|columns)\b)")),
     ("xss_probe", re.compile(r"(?i)(?:<script|%3cscript|\bonerror\s*=|\bonload\s*=)")),
-    ("lolbin_staging_exec", re.compile(r"(?i)\b(?:certutil(?:\.exe)?\s+.*-urlcache|mshta(?:\.exe)?\s+https?:|bitsadmin(?:\.exe)?\s+.*\/transfer|forfiles(?:\.exe)?\s+.*\/c\s+|schtasks(?:\.exe)?\s+/create|reg(?:\.exe)?\s+add\s+[^\r\n]*\\(?:Run|RunOnce)\b)")),
-    ("linux_shell_cradle", re.compile(r"(?i)(?:(?:curl|wget)\b[^\r\n|]*\|\s*(?:/usr/bin/|/bin/)?(?:ba?sh|dash|zsh|python3?)\b|/dev/(?:tcp|udp)/[^\s]+)")),
-    ("powershell_encoded_exec", re.compile(r"(?i)(?:powershell|pwsh)(?:\.exe)?\b.*(?:-enc\b|-encodedcommand\b|\biex\s*\(|downloadstring|invoke-restmethod|\birm\b)")),
+    ("linux_shell_cradle", re.compile(r"(?i)(?:(?:curl|wget)\b[^\r\n|]*\|\s*(?:/usr/bin/|/bin/)?(?:ba?sh|dash|zsh|python3?)\b|/dev/(?:tcp|udp)/[^\s]+|\b(?:nc|ncat|netcat)\b[^\r\n]*(?:\s-[ec]\s)|\bsocat\b[^\r\n]*(?:exec:|system:))")),
+    ("powershell_encoded_exec", re.compile(r"(?i)(?:powershell|pwsh)(?:\.exe)?\b.*(?:-e\b|-ec\b|-en\b|-enc\b|-encodedcommand\b|\biex\s*\(|downloadstring|invoke-restmethod|\birm\b)")),
     ("smtp_relay_abuse", re.compile(r"(?i)(?:relay\s+access\s+denied|sasl\s+login\s+authentication\s+failed|too\s+many\s+recipients\s+rejected)")),
 )
 
 _PS_ENC_RE = re.compile(
-    r"(?i)(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
+    r"(?i)(?:^|[\s\"'])-(?:encodedcommand|encoded|encode|encod|enco|enc|en|ec|e)[\s=:]+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
 )
-_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\=-])")
+_EMPTY_QUOTE_EVASION_RE = re.compile(r"(?<=[A-Za-z0-9-])(?:''|\"\")(?=[A-Za-z0-9])")
 _ANTI_FORENSICS_EVENT_TITLES: Dict[int, str] = {
     1102: "Windows Security Audit Log Cleared (Event 1102)",
     1100: "Windows Event Log Service Shutdown (Event 1100)",
     104: "Windows System Event Log Cleared (Event 104)",
     5001: "Microsoft Defender Real-Time Protection Disabled (Event 5001)",
     5007: "Microsoft Defender Configuration Changed (Event 5007)",
+    5010: "Scanning for Malware and Unwanted Software Disabled (Event 5010)",
+    5012: "Scanning for Viruses Disabled (Event 5012)",
     1116: "Microsoft Defender Malware Detection Alert (Event 1116)",
+    1117: "Microsoft Defender Threat Action Taken (Event 1117)",
+    1118: "Microsoft Defender Threat Remediation Failed (Event 1118)",
+    1119: "Microsoft Defender Threat Remediation Critical Failure (Event 1119)",
+    4648: "Logon Using Explicit Credentials (Event 4648)",
+    4657: "Registry Value Modified in Security Log (Event 4657)",
     4697: "Service Installed in System Security Log (Event 4697)",
+    4698: "Scheduled Task Created in Security Log (Event 4698)",
+    4699: "Scheduled Task Deleted in Security Log (Event 4699)",
+    4702: "Scheduled Task Updated in Security Log (Event 4702)",
+    4719: "System Audit Policy Changed (Event 4719)",
     4720: "Local User Account Created (Event 4720)",
+    4722: "Local User Account Enabled (Event 4722)",
+    4726: "Local User Account Deleted (Event 4726)",
     4728: "Privilege Escalation: User Added to Global Security Group (Event 4728)",
     4732: "Privilege Escalation: User Added to Security Group (Event 4732)",
+    4740: "User Account Locked Out (Event 4740)",
+    4756: "Privilege Escalation: Member Added to Universal Security Group (Event 4756)",
+    5004: "Microsoft Defender Configuration Updated (Event 5004)",
+    7034: "Windows Service Terminated Unexpectedly (Event 7034)",
+    7040: "Service Start Type Changed (Event 7040)",
+    7045: "New Windows Service Installed in System Log (Event 7045)",
 }
 _CRITICAL_RECON_TITLES: Dict[str, str] = {
     "defender_tamper": "Defender / Shadow-Copy / Event-Log Tampering Detected",
     "lsass_credential_dump": "LSASS / Credential Store Dump Activity Detected",
     "wmi_persistence": "Fileless WMI Event Subscription Persistence Detected",
+    "amsi_bypass": "AMSI Bypass / PowerShell Security Evasion Detected",
+    "network_tunneling": "Covert Port-Proxy / Tunneling Activity Detected",
 }
 
 
 def normalize_obfuscated_command(text: str) -> str:
-    """Strip CMD caret (^) and PowerShell decoy backtick (`) obfuscation."""
-    if not text:
+    """Strip CMD caret (^), PowerShell backtick (`), and intra-token empty quote evasion."""
+    if not isinstance(text, str) or not text:
         return ""
     cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
-    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+    cleaned = re.sub(r"`(.)", r"\1", cleaned)
+    return _EMPTY_QUOTE_EVASION_RE.sub("", cleaned)
 
 
-def decode_encoded_ps(command_text: str) -> Optional[str]:
+def decode_encoded_ps(command_text: str, _depth: int = 0) -> Optional[str]:
     """Safely decode PowerShell -EncodedCommand base64 payloads offline."""
-    if not command_text:
+    if not isinstance(command_text, str) or not command_text or _depth > 2:
         return None
     m = _PS_ENC_RE.search(command_text)
+    if not m:
+        m = _PS_ENC_RE.search(normalize_obfuscated_command(command_text))
     if not m:
         return None
     b64 = m.group(1)
@@ -116,7 +143,13 @@ def decode_encoded_ps(command_text: str) -> Optional[str]:
         except UnicodeDecodeError:
             decoded = raw_bytes.decode("utf-16-le", errors="replace")
     cleaned = "".join(ch for ch in decoded if ch.isprintable() or ch in "\r\n\t").strip()
-    return cleaned or None
+    if not cleaned:
+        return None
+    if _depth < 2:
+        nested = decode_encoded_ps(cleaned, _depth=_depth + 1)
+        if nested:
+            return f"{cleaned}\n[nested-decoded] {nested}"
+    return cleaned
 
 
 @dataclass
@@ -181,6 +214,19 @@ def compute_percentile(sorted_values: List[float], percentile: float) -> float:
     frac = rank - low_idx
     val = sorted_values[low_idx] + frac * (sorted_values[high_idx] - sorted_values[low_idx])
     return round(val, 2)
+
+
+def _truncate_redacted_text(text: str, limit: int) -> str:
+    """Truncate text without splitting an inserted [REDACTED...] token."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    snippet = text[:limit]
+    last_open = snippet.rfind("[")
+    if last_open != -1 and "]" not in snippet[last_open:] and text[last_open:].startswith("[REDACTED"):
+        snippet = snippet[:last_open]
+    return snippet.rstrip() + "..."
 
 
 def _format_evidence(entry: LogEntry, redacted_msg: str) -> str:
@@ -270,10 +316,20 @@ def analyze_paths(
     config: Optional[AnalyzerConfig] = None,
 ) -> AnalysisSummary:
     """Stream-parse log files, redact secrets/public IPs, and run anomaly detectors."""
+    from .redactor import has_control_chars, has_symlink_or_reparse_ancestor, is_symlink_or_reparse
+
     cfg = config or AnalyzerConfig()
     redactor = Redactor()
 
-    resolved_paths = [Path(p) for p in paths]
+    resolved_paths = []
+    for p in paths:
+        raw_p = str(p)
+        if not raw_p.strip() or has_control_chars(raw_p):
+            raise ValueError("Invalid log path (empty or contains control characters)")
+        path_obj = Path(p)
+        if is_symlink_or_reparse(path_obj) or has_symlink_or_reparse_ancestor(path_obj):
+            raise ValueError(f"Unsafe symlink/reparse log path refused: {path_obj}")
+        resolved_paths.append(path_obj)
     total_lines = 0
     parsed_lines = 0
     skipped_lines = 0
@@ -289,6 +345,7 @@ def analyze_paths(
     critical_security_evidence: List[str] = []
     critical_security_titles: List[str] = []
     critical_security_times: List[datetime] = []
+    critical_security_total = 0
     latency_samples: List[Tuple[float, str, Optional[datetime]]] = []
     timeline_samples: List[Dict[str, str]] = []
 
@@ -307,8 +364,9 @@ def analyze_paths(
 
             redacted_src = redactor.redact(entry.source)
             redacted_msg = redactor.redact(entry.message)
-            decoded_ps = decode_encoded_ps(normalize_obfuscated_command(entry.message or ""))
-            decoded_suffix = f" [decoded: {redactor.redact(decoded_ps)[:160]}]" if decoded_ps else ""
+            ps_haystack = f"{entry.path or ''} {entry.message or ''}".strip()
+            decoded_ps = decode_encoded_ps(normalize_obfuscated_command(ps_haystack))
+            decoded_suffix = f" [decoded: {_truncate_redacted_text(redactor.redact(decoded_ps), 160)}]" if decoded_ps else ""
             ip_suffix = ""
             if entry.client_ip:
                 ip_sketch.add(entry.client_ip)
@@ -328,6 +386,7 @@ def analyze_paths(
             recon_label = classify_recon_probe(entry)
 
             if entry.event_id in _ANTI_FORENSICS_EVENT_TITLES or recon_label in _CRITICAL_RECON_TITLES:
+                critical_security_total += 1
                 label_title = _ANTI_FORENSICS_EVENT_TITLES.get(
                     entry.event_id or -1,
                     _CRITICAL_RECON_TITLES.get(recon_label or "", "Critical Host Security Signal"),
@@ -339,12 +398,18 @@ def analyze_paths(
                 if entry.timestamp is not None:
                     critical_security_times.append(entry.timestamp)
 
+            valid_latency = (
+                isinstance(entry.latency_ms, (int, float))
+                and not isinstance(entry.latency_ms, bool)
+                and entry.latency_ms == entry.latency_ms
+                and 0.0 <= entry.latency_ms < float("inf")
+            )
             if len(timeline_samples) < MAX_TIMELINE_SAMPLES and (
                 is_error_event(entry)
                 or is_auth_failure(entry)
                 or recon_label is not None
                 or entry.event_id in _ANTI_FORENSICS_EVENT_TITLES
-                or (entry.latency_ms or 0) > cfg.latency_threshold_ms
+                or (valid_latency and entry.latency_ms > cfg.latency_threshold_ms)  # type: ignore[operator]
             ):
                 timeline_samples.append(
                     {
@@ -352,12 +417,12 @@ def analyze_paths(
                         "format": entry.log_format.value,
                         "severity": entry.severity.value,
                         "source": redacted_src,
-                        "message": f"{redacted_msg}{ip_suffix}",
+                        "message": f"{redacted_msg}{ip_suffix}{decoded_suffix}",
                     }
                 )
 
             if is_error_event(entry):
-                error_key = f"[{redacted_src}] {redacted_msg[:180]}"
+                error_key = f"[{redacted_src}] {_truncate_redacted_text(redacted_msg, 180)}"
                 error_message_counts[error_key] += 1
                 if entry.timestamp is not None:
                     error_events.append((entry.timestamp, evidence_line))
@@ -368,8 +433,8 @@ def analyze_paths(
             if recon_label is not None and entry.timestamp is not None:
                 recon_events.append((entry.timestamp, f"[probe={recon_label}] {evidence_line}"))
 
-            if entry.latency_ms is not None:
-                latency_samples.append((entry.latency_ms, evidence_line, entry.timestamp))
+            if valid_latency:
+                latency_samples.append((float(entry.latency_ms), evidence_line, entry.timestamp))  # type: ignore[arg-type]
 
     anomalies: List[Anomaly] = []
     anomalies.extend(
@@ -403,17 +468,17 @@ def analyze_paths(
         )
     )
 
-    if critical_security_evidence:
+    if critical_security_total > 0:
         anomalies.append(
             Anomaly(
                 kind="anti_forensics_event",
                 severity="CRITICAL",
-                title=f"Critical Host Security / Anti-Forensics Event ({len(critical_security_evidence)} signal(s))",
+                title=f"Critical Host Security / Anti-Forensics Event ({critical_security_total} signal(s))",
                 description="High-signal anti-forensics or defense-tampering activity: " + "; ".join(critical_security_titles),
                 start_time=min(critical_security_times).isoformat() if critical_security_times else None,
                 end_time=max(critical_security_times).isoformat() if critical_security_times else None,
-                count=len(critical_security_evidence),
-                metric_value=float(len(critical_security_evidence)),
+                count=critical_security_total,
+                metric_value=float(critical_security_total),
                 evidence=critical_security_evidence,
             )
         )

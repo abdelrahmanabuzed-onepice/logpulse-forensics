@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import os
+from pathlib import Path
 import re
-from typing import Any, Dict, Optional, Tuple
+import stat
+import tempfile
+from typing import Any, Dict, Optional, Tuple, Union
 
 # Explicit non-public / private / local IPv4 ranges preserved during redaction.
 # Any valid IPv4 address outside these ranges is treated as non-private/public
@@ -32,16 +36,24 @@ _HEX_HEXTET_RE = re.compile(r"^[0-9a-fA-F]{1,4}$")
 _URL_USERINFO_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@?#]+)@"
 )
+_NONNUMERIC_PORT_USERINFO_RE = re.compile(
+    r"(nonnumeric port:\s*'?)((?!\[REDACTED-CREDENTIAL\]|\[REDACTED\b)[^/'\"@\s]+@)",
+    re.IGNORECASE,
+)
 
 _AUTH_HEADER_RE = re.compile(
     r"(\b(?:Proxy-)?Authorization[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+)?)"
     r"(?!(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|AWS4-HMAC-SHA256)\s+\[REDACTED\b|\[REDACTED\b)"
-    r"([^\s\"';,}]+)",
+    r"([^\s\"';,}\])]+)",
     re.IGNORECASE,
 )
 
 _BEARER_TOKEN_RE = re.compile(
-    r"(\b(?:Bearer\s+|(?:Basic|Token)\s+(?=(?-i:[A-Za-z0-9\-._~+/=]*(?:[\d_\-~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))))"
+    r"("
+    r"(?<!-)\bBearer\s+"
+    r"|(?<=-)\bBearer\s+(?=(?-i:[A-Za-z0-9\-._~+/=]*(?:[\d_~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
+    r"|(?<!-)\b(?:Basic|Token|ApiKey|Api-Key)\s+(?=(?-i:[A-Za-z0-9\-._~+/=]*(?:[\d_~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
+    r")"
     r"(?!\[REDACTED\b)([A-Za-z0-9\-._~+/]{4,}=*)",
     re.IGNORECASE,
 )
@@ -66,27 +78,31 @@ _API_KEY_PREFIX_RE = re.compile(
     r"|pplx-[A-Za-z0-9_-]{12,}"
     r"|npm_[A-Za-z0-9_-]{16,}"
     r"|AQ\.[A-Za-z0-9_-]{12,}"
-    r"|SG\.[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{4,})?"
+    r"|SG\.(?:[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{1,})?|[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,})"
     r")\b"
 )
 
+_KV_SECRET_KEYS = (
+    r"password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
+    r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|x[_-]csrf[_-]token|"
+    r"x?[_-]?csrftoken|x?[_-]?xsrf[_-]?token|access[_-]token|refresh[_-]token|"
+    r"auth[_-]token|session[_-]token|id[_-]token|csrf[_-]token|token|private[_-]key|secret[_-]key|"
+    r"proxy[_-]pass(?:word)?|smtp[_-]pass(?:word)?|db[_-]pass|db[_-]password|auth"
+)
 _KV_SECRET_RE = re.compile(
-    r"(--(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
-    r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
-    r"auth[_-]token|token|private[_-]key|secret[_-]key|db[_-]pass|db[_-]password)\s+"
-    r"|\b(?:password|passwd|pwd|pass|secret|client[_-]secret|api[_-]key|apikey|"
-    r"x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token|access[_-]token|refresh[_-]token|"
-    r"auth[_-]token|token|private[_-]key|secret[_-]key|"
-    r"db[_-]pass|db[_-]password|authorization)\b[\"']?\s*[:=]\s*)"
-    r"(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|([^\s,&;}\"']+))",
+    r"((?:^|(?<=[\s(\[{,;\"'=]))--?(?:" + _KV_SECRET_KEYS + r")\s+"
+    r"|(?<![A-Za-z0-9_-])(?:" + _KV_SECRET_KEYS + r"|authorization)\b[\"']?\s*[:=]\s*"
+    r"|(?<=-)(?<!\bnon-)\b(?:" + _KV_SECRET_KEYS + r")\b[\"']?\s*[:=]\s*"
+    r"(?=(?:[\"']?(?-i:[^\s,&;}\"'\])]*(?:[\d_~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))))"
+    r"(?:\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|([^\s,&;}\"'\])]+))",
     re.IGNORECASE,
 )
 
 _IPV4_RE = re.compile(
-    r"(?<![\d.])("
+    r"(?<!\d)(?<!\d\.)("
     r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
     r"(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}"
-    r")(?![\d.])"
+    r")(?!\d|\.\d)"
 )
 
 _BRACKETED_IPV6_RE = re.compile(
@@ -94,20 +110,22 @@ _BRACKETED_IPV6_RE = re.compile(
 )
 
 _UNBRACKETED_IPV6_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:\-])([A-Za-z0-9_.\-]*:[A-Za-z0-9_.:\-]*)(?![A-Za-z0-9_.:\-])"
+    r"(?<![A-Za-z0-9_.:\-])([A-Za-z0-9_.\-]*:[A-Za-z0-9_.:\-%]*)(?![A-Za-z0-9_.:\-%])"
 )
 _WIN_USER_PATH_RE = re.compile(
-    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|<USER>|\[REDACTED-USER\])(?:[\\/;>\"']|$))([^\\/:*?\"<>|\r\n';]+)"
+    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|<USER>|\[REDACTED-USER\])(?:[\\/;>\"'\}\]\),\s]|$))([^\\/:*?\"<>|\r\n';\}\]\),\s]+)"
 )
 _LINUX_HOME_PATH_RE = re.compile(
-    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|;|>|$))([^/\s\\:*?\"<>|\r\n';]+)"
+    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:[/;>\"'\}\]\),\s]|$))([^/\s\\:*?\"<>|\r\n';\}\]\),]+)"
 )
 
 
 def is_private_ipv4(ip_str: str) -> bool:
     """Return True if ip_str is a private, loopback, link-local, or unspecified IPv4."""
+    if not isinstance(ip_str, str) or not ip_str.strip():
+        return False
     try:
-        addr = ipaddress.IPv4Address(ip_str)
+        addr = ipaddress.IPv4Address(ip_str.strip())
     except ValueError:
         return False
     return any(addr in net for net in _PRIVATE_IPV4_NETWORKS)
@@ -117,6 +135,8 @@ def is_private_ipv6(ip_str: str) -> bool:
     """Return True if ip_str is loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10),
     or an IPv4-mapped IPv6 whose embedded IPv4 is private.
     """
+    if not isinstance(ip_str, str) or not ip_str:
+        return False
     candidate = ip_str.strip()
     if candidate.startswith("[") and candidate.endswith("]"):
         candidate = candidate[1:-1]
@@ -131,10 +151,28 @@ def is_private_ipv6(ip_str: str) -> bool:
     return any(addr in net for net in _PRIVATE_IPV6_NETWORKS)
 
 
+_ZONE_SUFFIX_RE = re.compile(r"^([^%]+)%([A-Za-z0-9_.\-]+)$")
+
+
+def _try_parse_ipv6_base(candidate: str) -> Optional[str]:
+    if "%" in candidate:
+        zm = _ZONE_SUFFIX_RE.fullmatch(candidate)
+        if not zm:
+            return None
+        base = zm.group(1)
+    else:
+        base = candidate
+    try:
+        ipaddress.IPv6Address(base)
+        return base
+    except ValueError:
+        return None
+
+
 def _split_ipv6_token(token: str) -> Optional[Tuple[str, str, str]]:
     """Extract (prefix, ipv6_addr, suffix) from an unbracketed token if it contains a valid IPv6.
 
-    Handles host-prefixed forms like ``host:2001:4860:4860::8888`` while leaving
+    Handles host-prefixed forms like ``host:2001:4860:4860::8888`` and scoped ``%zone`` tokens while leaving
     C++/namespace tokens like ``namespace::Class`` or ``ollama::llama`` untouched.
     """
     if token.count(":") < 2:
@@ -149,11 +187,9 @@ def _split_ipv6_token(token: str) -> Optional[Tuple[str, str, str]]:
     if core.count(":") < 2:
         return None
 
-    try:
-        ipaddress.IPv6Address(core)
-        return "", core, suffix
-    except ValueError:
-        pass
+    base = _try_parse_ipv6_base(core)
+    if base is not None:
+        return "", base, suffix
 
     prefix = ""
     current = core
@@ -163,11 +199,9 @@ def _split_ipv6_token(token: str) -> Optional[Tuple[str, str, str]]:
             break
         prefix = f"{prefix}{head}:"
         current = rest
-        try:
-            ipaddress.IPv6Address(current)
-            return prefix, current, suffix
-        except ValueError:
-            continue
+        base = _try_parse_ipv6_base(current)
+        if base is not None:
+            return prefix, base, suffix
 
     if ":" in current:
         body, tail = current.rsplit(":", 1)
@@ -175,11 +209,9 @@ def _split_ipv6_token(token: str) -> Optional[Tuple[str, str, str]]:
             has_trailing_non_hex = bool(tail) and not _HEX_HEXTET_RE.fullmatch(tail) and not _IPV4_RE.fullmatch(tail)
             has_port_after_embedded_v4 = bool(tail) and tail.isdigit() and "." in body
             if has_trailing_non_hex or has_port_after_embedded_v4:
-                try:
-                    ipaddress.IPv6Address(body)
-                    return prefix, body, f":{tail}{suffix}"
-                except ValueError:
-                    pass
+                base = _try_parse_ipv6_base(body)
+                if base is not None:
+                    return prefix, base, f":{tail}{suffix}"
 
     return None
 
@@ -195,12 +227,22 @@ class Redactor:
             "ip_redactions": 0,
         }
 
-    def redact(self, text: str) -> str:
-        """Scrub all sensitive tokens, secrets, URL userinfo, and public IPv4/IPv6 addresses."""
+    def redact(self, text: object) -> str:
+        """Scrub all sensitive tokens, secrets, URL/http.client userinfo, and public IPv4/IPv6 addresses."""
+        if text is None:
+            return ""
+        if not isinstance(text, str):
+            text = str(text)
         if not text:
             return text
 
         out = text
+
+        def _sub_nonnumeric_port_userinfo(match: re.Match[str]) -> str:
+            self.stats["userinfo_redactions"] += 1
+            return f"{match.group(1)}[REDACTED-CREDENTIAL]@"
+
+        out = _NONNUMERIC_PORT_USERINFO_RE.sub(_sub_nonnumeric_port_userinfo, out)
 
         def _sub_userinfo(match: re.Match[str]) -> str:
             userinfo = match.group(2)
@@ -249,7 +291,6 @@ class Redactor:
                 return match.group(0)
             if (
                 bare_val is not None
-                and re.search(r"authorization\b", prefix, re.IGNORECASE)
                 and bare_val.lower() in {"bearer", "basic", "token", "apikey", "api-key", "digest", "aws4-hmac-sha256"}
                 and out[match.end():].lstrip().startswith("[REDACTED-")
             ):
@@ -328,3 +369,148 @@ class Redactor:
                 for k, v in obj.items()
             }
         return obj
+
+
+_DANGEROUS_REPARSE_TAGS = {0xA000000C, 0xA0000003}
+
+
+def has_control_chars(value: str) -> bool:
+    """Return True if string contains ASCII control characters (0x00-0x1f or 0x7f)."""
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _coerce_safe_path_str(path: object) -> Optional[str]:
+    """Return validated filesystem path string or None on invalid/blank/control input."""
+    try:
+        raw = os.fspath(path)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw, str) or not raw.strip() or has_control_chars(raw):
+        return None
+    return raw
+
+
+def is_symlink_or_reparse(path: object) -> bool:
+    """Return True (fail-closed on blank/invalid/control/OSError paths) if path is a symlink or NTFS junction/mount."""
+    raw = _coerce_safe_path_str(path)
+    if raw is None:
+        return True
+    try:
+        if os.path.islink(raw):
+            return True
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(getattr(st, "st_mode", 0)):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & 0x400:
+        tag = getattr(st, "st_reparse_tag", 0)
+        return tag == 0 or tag in _DANGEROUS_REPARSE_TAGS
+    return False
+
+
+def has_symlink_or_reparse_ancestor(path: object) -> bool:
+    """Return True (fail-closed on blank/invalid/control paths) if any existing ancestor is a symlink or NTFS junction."""
+    raw = _coerce_safe_path_str(path)
+    if raw is None:
+        return True
+    try:
+        parents = Path(os.path.abspath(raw)).parents
+    except (OSError, ValueError):
+        return True
+    for anc in parents:
+        if anc != anc.parent and is_symlink_or_reparse(anc):
+            return True
+    return False
+
+
+def read_safe_text_file(
+    path: Union[str, Path],
+    *,
+    max_bytes: int = 2 * 1024 * 1024,
+    encoding: str = "utf-8",
+) -> str:
+    """Safely read a regular UTF-8 text file after symlink/ancestor guards, dev/ino TOCTOU parity, and strict byte bounds."""
+    if isinstance(max_bytes, bool) or int(max_bytes) <= 0:
+        raise ValueError("max_bytes must be a positive integer.")
+    limit = int(max_bytes)
+    raw = _coerce_safe_path_str(path)
+    if raw is None:
+        raise ValueError("Invalid input path (empty, non-path, or contains control characters)")
+    if is_symlink_or_reparse(raw) or has_symlink_or_reparse_ancestor(raw):
+        raise ValueError(f"Unsafe symlink/reparse file path refused: {raw}")
+    try:
+        st = os.lstat(raw)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ValueError(f"Input file not found: {raw}") from exc
+    except OSError as exc:
+        raise ValueError(f"Cannot inspect input file: {exc}") from exc
+    if not stat.S_ISREG(getattr(st, "st_mode", 0)):
+        raise ValueError(f"Refusing non-regular file: {raw}")
+    if getattr(st, "st_size", 0) > limit:
+        raise ValueError(f"File exceeds maximum safe byte limit ({limit} bytes): {raw}")
+    if is_symlink_or_reparse(raw) or has_symlink_or_reparse_ancestor(raw):
+        raise ValueError(f"Unsafe symlink/reparse file path refused: {raw}")
+    with open(raw, "rb") as fh:
+        fst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(getattr(fst, "st_mode", 0)):
+            raise ValueError(f"Refusing non-regular file descriptor: {raw}")
+        fd_size = getattr(fst, "st_size", None)
+        if fd_size is not None and fd_size > limit:
+            raise ValueError(f"File exceeds maximum safe byte limit ({limit} bytes): {raw}")
+        l_dev = getattr(st, "st_dev", None)
+        l_ino = getattr(st, "st_ino", None)
+        f_dev = getattr(fst, "st_dev", None)
+        f_ino = getattr(fst, "st_ino", None)
+        if (
+            l_dev is not None
+            and l_ino is not None
+            and f_dev is not None
+            and f_ino is not None
+            and (l_dev or l_ino or f_dev or f_ino)
+            and (f_dev, f_ino) != (l_dev, l_ino)
+        ):
+            raise ValueError(f"File changed during read (TOCTOU mismatch): {raw}")
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"File exceeds maximum safe byte limit ({limit} bytes): {raw}")
+    return data.decode(encoding)
+
+
+def atomic_write_text(path: Union[str, Path], content: str, encoding: str = "utf-8") -> Path:
+    """Write text atomically to path, rejecting control chars and symlink/reparse targets or ancestors."""
+    raw = str(path)
+    if not raw.strip() or has_control_chars(raw):
+        raise ValueError("Invalid output path (empty or contains control characters)")
+    target = Path(path)
+    if has_symlink_or_reparse_ancestor(target):
+        raise ValueError(f"Unsafe symlink/reparse ancestor directory refused: {target.parent}")
+    if os.path.lexists(target.parent) and is_symlink_or_reparse(target.parent):
+        raise ValueError(f"Unsafe symlink/reparse parent directory refused: {target.parent}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if has_symlink_or_reparse_ancestor(target) or is_symlink_or_reparse(target.parent):
+        raise ValueError(f"Unsafe symlink/reparse parent directory refused: {target.parent}")
+    if os.path.lexists(target) and is_symlink_or_reparse(target):
+        raise ValueError(f"Unsafe symlink/reparse target refused: {target}")
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".lp_", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if has_symlink_or_reparse_ancestor(target) or (os.path.lexists(target) and is_symlink_or_reparse(target)):
+            raise ValueError(f"Unsafe symlink/reparse target refused: {target}")
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return target

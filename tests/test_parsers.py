@@ -164,3 +164,31 @@ def test_iter_parse_file_merges_multiline_stack_traces_preserving_redaction(tmp_
     assert "ValueError: bad token" in entries[0].message
     assert entries[0].client_ip == "203.0.113.55"
     assert entries[1].severity == Severity.INFO
+
+
+def test_iter_parse_file_handles_utf8_bom_nonfinite_latency_and_trailing_dot_ip(tmp_path: Path) -> None:
+    bom_jsonl = tmp_path / "bom_events.jsonl"
+    bom_jsonl.write_bytes(
+        b"\xef\xbb\xbf"
+        + '{"timestamp":"2026-12-07T10:00:00Z","level":"ERROR","message":"Denied from 203.0.113.5. oid=1.2.3.4.5","latency_ms":"nan"}\n'.encode("utf-8")
+        + '{"timestamp":"2026-12-07T10:00:01Z","level":"INFO","message":"ok","duration":"inf"}\n'.encode("utf-8")
+    )
+    entries = [e for _, e in iter_parse_file(bom_jsonl) if e is not None]
+    assert len(entries) == 2
+    assert entries[0].client_ip == "203.0.113.5"
+    assert entries[0].latency_ms is None
+    assert entries[1].latency_ms is None
+
+    bom_win = tmp_path / "bom_win.csv"
+    bom_win.write_bytes(
+        b"\xef\xbb\xbf"
+        + (
+            "#TYPE System.Diagnostics.Eventing.Reader.EventLogRecord\n"
+            "TimeCreated,EventID,Level,Source,Message\n"
+            '2026-12-07T10:00:05Z,4625,Error,Security,"Failed logon from oid 1.2.3.4.5"\n'
+        ).encode("utf-8")
+    )
+    win_entries = [e for _, e in iter_parse_file(bom_win) if e is not None]
+    assert len(win_entries) == 1
+    assert win_entries[0].event_id == 4625
+    assert win_entries[0].client_ip is None

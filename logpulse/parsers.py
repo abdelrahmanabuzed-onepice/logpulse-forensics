@@ -5,12 +5,17 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timezone
 import io
+import ipaddress
 import json
+import math
+import os
 from pathlib import Path
 import re
+import stat
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .models import LogEntry, LogFormat, Severity
+from .redactor import _coerce_safe_path_str, has_symlink_or_reparse_ancestor, is_symlink_or_reparse
 
 # Nginx / Apache access log (Common, Combined, and optional latency suffixes)
 _ACCESS_LOG_RE = re.compile(
@@ -33,7 +38,7 @@ _APACHE_ERROR_RE = re.compile(
     r"^\[(?P<time>[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d{4})\]\s+"
     r"\[(?:[^:\]]+:)?(?P<level>[a-zA-Z]+)\]\s+"
     r"(?:\[pid\s+[^\]]+\]\s*)?"
-    r"(?:\[client\s+(?P<ip>[^:\]]+)(?::\d+)?\]\s*)?"
+    r"(?:\[client\s+(?P<client>(?:\[[^\]]+\][^\]]*|[^\]]+))\]\s*)?"
     r"(?P<message>.+)$"
 )
 
@@ -86,8 +91,8 @@ _LATENCY_SEC_RE = re.compile(
     re.IGNORECASE,
 )
 _IPV4_EXTRACT_RE = re.compile(
-    r"(?<![\d.])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-    r"(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?![\d.])"
+    r"(?<!\d)(?<!\d\.)((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r"(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?!\d|\.\d)"
 )
 
 
@@ -175,6 +180,8 @@ def map_severity(
                 return Severity.WARNING
             if norm in ("0", "4"):
                 return Severity.INFO
+            if norm == "5":
+                return Severity.DEBUG
         if norm in ("CRIT", "CRITICAL", "EMERG", "ALERT", "FATAL", "PANIC"):
             return Severity.CRITICAL
         if norm in ("ERR", "ERROR", "SEVERE"):
@@ -217,7 +224,18 @@ def _extract_latency_ms(text: str) -> Optional[float]:
 
 def _extract_ip(text: str) -> Optional[str]:
     m = _IPV4_EXTRACT_RE.search(text)
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    for tok in re.findall(r"\[?[0-9A-Fa-f:]{3,45}(?:\.[0-9]{1,3}){0,3}(?:%[A-Za-z0-9._-]+)?\]?", text):
+        cand = _clean_client_addr(tok)
+        if cand and ":" in cand:
+            bare = cand.split("%", 1)[0]
+            try:
+                ipaddress.IPv6Address(bare)
+                return bare
+            except ValueError:
+                continue
+    return None
 
 
 def _parse_jsonl(line: str, source_file: str, line_number: int) -> Optional[LogEntry]:
@@ -259,7 +277,7 @@ def _parse_jsonl(line: str, source_file: str, line_number: int) -> Optional[LogE
 
     status_code = None
     for key in ("status_code", "status", "http_status"):
-        if key in data and data[key] is not None:
+        if key in data and data[key] is not None and not isinstance(data[key], bool):
             try:
                 status_code = int(data[key])
                 break
@@ -268,40 +286,46 @@ def _parse_jsonl(line: str, source_file: str, line_number: int) -> Optional[LogE
 
     latency_ms = None
     for key in ("latency_ms", "duration_ms", "response_time_ms", "elapsed_ms"):
-        if key in data and data[key] is not None:
+        if key in data and data[key] is not None and not isinstance(data[key], bool):
             try:
-                latency_ms = float(data[key])
-                break
+                cand = float(data[key])
+                if math.isfinite(cand) and cand >= 0:
+                    latency_ms = cand
+                    break
             except (TypeError, ValueError):
                 pass
     if latency_ms is None:
         for key in ("latency", "duration", "request_time", "response_time", "upstream_response_time"):
-            if key in data and data[key] is not None:
+            if key in data and data[key] is not None and not isinstance(data[key], bool):
                 val_str = str(data[key]).strip().lower()
                 try:
                     if val_str.endswith("ms"):
-                        latency_ms = float(val_str[:-2].strip())
+                        cand = float(val_str[:-2].strip())
                     elif val_str.endswith("s"):
-                        latency_ms = float(val_str[:-1].strip()) * 1000.0
+                        cand = float(val_str[:-1].strip()) * 1000.0
                     elif key in ("request_time", "upstream_response_time"):
-                        latency_ms = float(val_str) * 1000.0
+                        cand = float(val_str) * 1000.0
                     else:
-                        latency_ms = float(val_str)
-                    break
+                        cand = float(val_str)
+                    if math.isfinite(cand) and cand >= 0:
+                        latency_ms = cand
+                        break
                 except ValueError:
                     pass
 
     client_ip = None
     for key in ("client_ip", "remote_addr", "ip", "src_ip"):
         if key in data and data[key] is not None:
-            client_ip = str(data[key])
-            break
+            raw_cand = str(data[key]).strip()
+            if raw_cand and raw_cand != "-":
+                client_ip = _clean_client_addr(raw_cand) or raw_cand
+                break
     if client_ip is None:
         client_ip = _extract_ip(msg)
 
     event_id = None
     for key in ("event_id", "EventID", "id"):
-        if key in data and data[key] is not None:
+        if key in data and data[key] is not None and not isinstance(data[key], bool):
             try:
                 event_id = int(data[key])
                 break
@@ -344,7 +368,8 @@ def _parse_nginx_apache_access(line: str, source_file: str, line_number: int) ->
     path = parts[1] if len(parts) >= 2 else None
     rest = m.group("rest") or ""
     latency_ms = _extract_latency_ms(rest)
-    ip = m.group("ip")
+    raw_ip = m.group("ip")
+    ip = None if raw_ip == "-" else (_clean_client_addr(raw_ip) or raw_ip)
     msg = f'{req} -> {status}'
     if rest.strip():
         msg = f"{msg} ({rest.strip()})"
@@ -388,13 +413,37 @@ def _parse_nginx_error(line: str, source_file: str, line_number: int) -> Optiona
     )
 
 
+def _clean_client_addr(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith("[") and "]" in s:
+        return s[1 : s.index("]")] or None
+    try:
+        ipaddress.ip_address(s.split("%", 1)[0])
+        return s
+    except ValueError:
+        pass
+    if ":" in s:
+        host_part, port_part = s.rsplit(":", 1)
+        if port_part.isdigit():
+            try:
+                ipaddress.ip_address(host_part.split("%", 1)[0])
+                return host_part
+            except ValueError:
+                pass
+    return s.split(":", 1)[0]
+
+
 def _parse_apache_error(line: str, source_file: str, line_number: int) -> Optional[LogEntry]:
     m = _APACHE_ERROR_RE.match(line)
     if not m:
         return None
     raw_ts = m.group("time")
     msg = m.group("message").strip()
-    ip = m.group("ip") or _extract_ip(msg)
+    ip = _clean_client_addr(m.group("client")) or _extract_ip(msg)
     return LogEntry(
         timestamp=parse_timestamp(raw_ts),
         raw_timestamp=raw_ts,
@@ -583,109 +632,143 @@ def _attach_continuation(pending: LogEntry, raw_line: str) -> None:
     pending.raw_line = f"{pending.raw_line}\n{raw_line.rstrip()}"
     if pending.client_ip is None:
         pending.client_ip = _extract_ip(clean_part)
+    if pending.latency_ms is None:
+        pending.latency_ms = _extract_latency_ms(clean_part)
 
 
 def iter_parse_file(
     path: Path,
     format_hint: str = "auto",
 ) -> Iterator[Tuple[bool, Optional[LogEntry]]]:
-    """Stream-parse a log file line-by-line (or CSV row-by-row for Windows Event CSV).
+    """Stream-parse a regular local log file enforcing symlink/ancestor, S_ISREG, and dev/ino TOCTOU guards.
 
     Yields (is_non_empty, LogEntry_or_None).
     """
-    source_file = str(path)
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        # Probe first non-blank / non-#TYPE line for Windows Event CSV headers
-        preamble: List[Tuple[int, str]] = []
-        header_line: Optional[str] = None
-        header_line_num = 0
-        for line_num, raw_line in enumerate(fh, start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            if stripped.startswith("#TYPE "):
-                preamble.append((line_num, raw_line))
-                continue
-            header_line = raw_line
-            header_line_num = line_num
-            break
+    raw = _coerce_safe_path_str(path)
+    if raw is None:
+        raise ValueError("Invalid log path (empty, non-path, or contains control characters)")
+    if is_symlink_or_reparse(raw) or has_symlink_or_reparse_ancestor(raw):
+        raise ValueError(f"Unsafe symlink/reparse log path refused: {raw}")
+    st_pre = os.lstat(raw)
+    if not stat.S_ISREG(getattr(st_pre, "st_mode", 0)):
+        raise ValueError(f"Refusing non-regular log file: {raw}")
 
-        if header_line is None:
-            return
-
-        col_map = _is_windows_csv_header(header_line)
-        if col_map is not None and format_hint.lower() in ("auto", "windows", "win", "evtx"):
-            reader = csv.reader(fh)
-            for row_num, row in enumerate(reader, start=header_line_num + 1):
-                if not row or not any(cell.strip() for cell in row):
+    def _stream_rows() -> Iterator[Tuple[bool, Optional[LogEntry]]]:
+        if is_symlink_or_reparse(raw) or has_symlink_or_reparse_ancestor(raw):
+            raise ValueError(f"Unsafe symlink/reparse log path refused: {raw}")
+        source_file = str(path)
+        with open(raw, "r", encoding="utf-8-sig", errors="replace") as fh:
+            st_fd = os.fstat(fh.fileno())
+            if not stat.S_ISREG(getattr(st_fd, "st_mode", 0)):
+                raise ValueError(f"Refusing non-regular log file descriptor: {raw}")
+            l_dev = getattr(st_pre, "st_dev", None)
+            l_ino = getattr(st_pre, "st_ino", None)
+            f_dev = getattr(st_fd, "st_dev", None)
+            f_ino = getattr(st_fd, "st_ino", None)
+            if (
+                l_dev is not None
+                and l_ino is not None
+                and f_dev is not None
+                and f_ino is not None
+                and (l_dev or l_ino or f_dev or f_ino)
+                and (f_dev, f_ino) != (l_dev, l_ino)
+            ):
+                raise ValueError(f"Log file changed during open (TOCTOU mismatch): {raw}")
+            # Probe first non-blank / non-#TYPE line for Windows Event CSV headers
+            preamble: List[Tuple[int, str]] = []
+            header_line: Optional[str] = None
+            header_line_num = 0
+            for line_num, raw_line in enumerate(fh, start=1):
+                stripped = raw_line.strip()
+                if not stripped:
                     continue
-                raw_ts = row[col_map["time"]].strip() if "time" in col_map and col_map["time"] < len(row) else ""
-                raw_id = row[col_map["event_id"]].strip() if col_map["event_id"] < len(row) else ""
-                level = row[col_map["level"]].strip() if "level" in col_map and col_map["level"] < len(row) else None
-                src = row[col_map["source"]].strip() if "source" in col_map and col_map["source"] < len(row) else "WindowsEvent"
-                msg = row[col_map["message"]].strip() if "message" in col_map and col_map["message"] < len(row) else " | ".join(row)
-                try:
-                    event_id = int(raw_id) if raw_id else None
-                except ValueError:
-                    event_id = None
-                entry = LogEntry(
-                    timestamp=parse_timestamp(raw_ts),
-                    raw_timestamp=raw_ts,
-                    source_file=source_file,
-                    line_number=row_num,
-                    log_format=LogFormat.WINDOWS_EVENT,
-                    severity=map_severity(level, None, msg, windows_numeric=True),
-                    source=src or "WindowsEvent",
-                    message=msg,
-                    client_ip=_extract_ip(msg),
-                    latency_ms=_extract_latency_ms(msg),
-                    event_id=event_id,
-                    raw_line=",".join(row),
-                )
-                yield True, entry
-            return
+                if stripped.startswith("#TYPE "):
+                    preamble.append((line_num, raw_line))
+                    continue
+                header_line = raw_line
+                header_line_num = line_num
+                break
 
-        # Standard line-by-line streaming with stateful multi-line continuation merging
-        pending: Optional[LogEntry] = None
-        cont_lines = 0
-        cont_chars = 0
+            if header_line is None:
+                return
 
-        def _consume_line(
-            l_num: int,
-            raw_txt: str,
-        ) -> Iterator[Tuple[bool, Optional[LogEntry]]]:
-            nonlocal pending, cont_lines, cont_chars
-            parsed = parse_line(raw_txt, source_file=source_file, line_number=l_num, format_hint=format_hint)
-            if parsed is not None:
+            col_map = _is_windows_csv_header(header_line)
+            if col_map is not None and format_hint.lower() in ("auto", "windows", "win", "evtx"):
+                reader = csv.reader(fh)
+                for row_num, row in enumerate(reader, start=header_line_num + 1):
+                    if not row or not any(cell.strip() for cell in row):
+                        continue
+                    raw_ts = row[col_map["time"]].strip() if "time" in col_map and col_map["time"] < len(row) else ""
+                    raw_id = row[col_map["event_id"]].strip() if col_map["event_id"] < len(row) else ""
+                    level = row[col_map["level"]].strip() if "level" in col_map and col_map["level"] < len(row) else None
+                    src = row[col_map["source"]].strip() if "source" in col_map and col_map["source"] < len(row) else "WindowsEvent"
+                    msg = row[col_map["message"]].strip() if "message" in col_map and col_map["message"] < len(row) else " | ".join(row)
+                    try:
+                        event_id = int(raw_id) if raw_id else None
+                    except ValueError:
+                        event_id = None
+                    row_buf = io.StringIO()
+                    csv.writer(row_buf, lineterminator="").writerow(row)
+                    entry = LogEntry(
+                        timestamp=parse_timestamp(raw_ts),
+                        raw_timestamp=raw_ts,
+                        source_file=source_file,
+                        line_number=row_num,
+                        log_format=LogFormat.WINDOWS_EVENT,
+                        severity=map_severity(level, None, msg, windows_numeric=True),
+                        source=src or "WindowsEvent",
+                        message=msg,
+                        client_ip=_extract_ip(msg),
+                        latency_ms=_extract_latency_ms(msg),
+                        event_id=event_id,
+                        raw_line=row_buf.getvalue(),
+                    )
+                    yield True, entry
+                return
+
+            # Standard line-by-line streaming with stateful multi-line continuation merging
+            pending: Optional[LogEntry] = None
+            cont_lines = 0
+            cont_chars = 0
+
+            def _consume_line(
+                l_num: int,
+                raw_txt: str,
+            ) -> Iterator[Tuple[bool, Optional[LogEntry]]]:
+                nonlocal pending, cont_lines, cont_chars
+                parsed = parse_line(raw_txt, source_file=source_file, line_number=l_num, format_hint=format_hint)
+                if parsed is not None:
+                    if pending is not None:
+                        yield True, pending
+                    pending = parsed
+                    cont_lines = 0
+                    cont_chars = 0
+                    return
+                if (
+                    pending is not None
+                    and cont_lines < _MAX_CONTINUATION_LINES
+                    and cont_chars + len(raw_txt) <= _MAX_CONTINUATION_CHARS
+                    and _is_continuation_line(raw_txt)
+                ):
+                    _attach_continuation(pending, raw_txt)
+                    cont_lines += 1
+                    cont_chars += len(raw_txt.strip())
+                    return
                 if pending is not None:
                     yield True, pending
-                pending = parsed
-                cont_lines = 0
-                cont_chars = 0
-                return
-            if (
-                pending is not None
-                and cont_lines < _MAX_CONTINUATION_LINES
-                and cont_chars + len(raw_txt) <= _MAX_CONTINUATION_CHARS
-                and _is_continuation_line(raw_txt)
-            ):
-                _attach_continuation(pending, raw_txt)
-                cont_lines += 1
-                cont_chars += len(raw_txt.strip())
-                return
+                    pending = None
+                    cont_lines = 0
+                    cont_chars = 0
+                yield True, None
+
+            for p_num, p_line in preamble:
+                yield from _consume_line(p_num, p_line)
+            yield from _consume_line(header_line_num, header_line)
+            for line_num, line in enumerate(fh, start=header_line_num + 1):
+                if not line.strip():
+                    continue
+                yield from _consume_line(line_num, line)
             if pending is not None:
                 yield True, pending
-                pending = None
-                cont_lines = 0
-                cont_chars = 0
-            yield True, None
 
-        for p_num, p_line in preamble:
-            yield from _consume_line(p_num, p_line)
-        yield from _consume_line(header_line_num, header_line)
-        for line_num, line in enumerate(fh, start=header_line_num + 1):
-            if not line.strip():
-                continue
-            yield from _consume_line(line_num, line)
-        if pending is not None:
-            yield True, pending
+    return _stream_rows()

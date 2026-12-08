@@ -11,13 +11,12 @@ from typing import Any, Dict, List
 
 from .config import APP_NAME, APP_VERSION, TEMPLATES_DIR
 from .models import AnalysisSummary
-from .redactor import Redactor
+from .redactor import Redactor, read_safe_text_file
 
 
 def _load_template(name: str, templates_dir: Path = TEMPLATES_DIR) -> Template:
     path = templates_dir / name
-    with open(path, "r", encoding="utf-8") as fh:
-        return Template(fh.read())
+    return Template(read_safe_text_file(path, max_bytes=2 * 1024 * 1024))
 
 
 def _render_kv_rows(mapping: Dict[str, Any], empty_label: str = "None") -> str:
@@ -27,6 +26,25 @@ def _render_kv_rows(mapping: Dict[str, Any], empty_label: str = "None") -> str:
     for k, v in mapping.items():
         rows.append(f"<tr><td>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>")
     return "\n".join(rows)
+
+
+def _safe_float(val: object, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return num if (num == num and abs(num) != float("inf")) else default
+
+
+def _safe_int(val: object, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(float(val)) if isinstance(val, str) and "." in val else int(val)  # type: ignore[arg-type,call-overload]
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _md_inline(value: object) -> str:
@@ -86,11 +104,11 @@ def render_html_report(summary: AnalysisSummary, templates_dir: Path = TEMPLATES
         timeline_rows = '<tr><td colspan="5" class="muted">No critical/warning timeline samples recorded.</td></tr>'
 
     red_stats = safe["redaction_stats"]
-    ip_red = int(red_stats.get("ip_redactions", 0))
+    ip_red = _safe_int(red_stats.get("ip_redactions", 0))
     sec_tok_red = (
-        int(red_stats.get("secret_redactions", 0))
-        + int(red_stats.get("token_redactions", 0))
-        + int(red_stats.get("userinfo_redactions", 0))
+        _safe_int(red_stats.get("secret_redactions", 0))
+        + _safe_int(red_stats.get("token_redactions", 0))
+        + _safe_int(red_stats.get("userinfo_redactions", 0))
     )
     lat = safe["latency_stats"]
 
@@ -101,11 +119,11 @@ def render_html_report(summary: AnalysisSummary, templates_dir: Path = TEMPLATES
         parsed_lines=html.escape(str(safe["parsed_lines"])),
         skipped_lines=html.escape(str(safe["skipped_lines"])),
         anomaly_count=html.escape(str(len(anomalies))),
-        p95_ms=html.escape(f'{float(lat.get("p95_ms", 0.0)):.1f}'),
-        max_ms=html.escape(f'{float(lat.get("max_ms", 0.0)):.1f}'),
-        outlier_count=html.escape(str(int(lat.get("outlier_count", 0)))),
+        p95_ms=html.escape(f'{_safe_float(lat.get("p95_ms", 0.0)):.1f}'),
+        max_ms=html.escape(f'{_safe_float(lat.get("max_ms", 0.0)):.1f}'),
+        outlier_count=html.escape(str(_safe_int(lat.get("outlier_count", 0)))),
         total_redactions=html.escape(str(ip_red + sec_tok_red)),
-        estimated_unique_ips=html.escape(str(int(safe.get("estimated_unique_ips", 0)))),
+        estimated_unique_ips=html.escape(str(_safe_int(safe.get("estimated_unique_ips", 0)))),
         ip_redactions=html.escape(str(ip_red)),
         secret_token_redactions=html.escape(str(sec_tok_red)),
         anomalies_html=anomalies_html,
@@ -164,25 +182,25 @@ def render_prompt_bundle(summary: AnalysisSummary, templates_dir: Path = TEMPLAT
     red = safe["redaction_stats"]
 
     rendered = tmpl.safe_substitute(
-        run_id=safe["run_id"],
-        created_at=safe["created_at"],
-        input_files=", ".join(safe["input_files"]),
+        run_id=_md_inline(str(safe["run_id"])),
+        created_at=_md_inline(str(safe["created_at"])),
+        input_files=", ".join(_md_inline(str(f)) for f in safe["input_files"]),
         total_lines=safe["total_lines"],
         parsed_lines=safe["parsed_lines"],
         skipped_lines=safe["skipped_lines"],
         format_breakdown=json.dumps(safe["format_counts"], ensure_ascii=False),
         severity_breakdown=json.dumps(safe["severity_counts"], ensure_ascii=False),
-        lat_count=int(lat.get("count", 0)),
-        lat_min_ms=f'{float(lat.get("min_ms", 0.0)):.2f}',
-        lat_avg_ms=f'{float(lat.get("avg_ms", 0.0)):.2f}',
-        lat_p95_ms=f'{float(lat.get("p95_ms", 0.0)):.2f}',
-        lat_max_ms=f'{float(lat.get("max_ms", 0.0)):.2f}',
-        lat_outliers=int(lat.get("outlier_count", 0)),
-        estimated_unique_ips=int(safe.get("estimated_unique_ips", 0)),
-        ip_redactions=int(red.get("ip_redactions", 0)),
-        secret_redactions=int(red.get("secret_redactions", 0)),
-        token_redactions=int(red.get("token_redactions", 0)),
-        userinfo_redactions=int(red.get("userinfo_redactions", 0)),
+        lat_count=_safe_int(lat.get("count", 0)),
+        lat_min_ms=f'{_safe_float(lat.get("min_ms", 0.0)):.2f}',
+        lat_avg_ms=f'{_safe_float(lat.get("avg_ms", 0.0)):.2f}',
+        lat_p95_ms=f'{_safe_float(lat.get("p95_ms", 0.0)):.2f}',
+        lat_max_ms=f'{_safe_float(lat.get("max_ms", 0.0)):.2f}',
+        lat_outliers=_safe_int(lat.get("outlier_count", 0)),
+        estimated_unique_ips=_safe_int(safe.get("estimated_unique_ips", 0)),
+        ip_redactions=_safe_int(red.get("ip_redactions", 0)),
+        secret_redactions=_safe_int(red.get("secret_redactions", 0)),
+        token_redactions=_safe_int(red.get("token_redactions", 0)),
+        userinfo_redactions=_safe_int(red.get("userinfo_redactions", 0)),
         anomalies_section=anomalies_section,
         top_errors_section=top_errors_section,
         timeline_section=timeline_section,
@@ -196,31 +214,42 @@ def export_bundle(
     templates_dir: Path = TEMPLATES_DIR,
 ) -> Dict[str, Path]:
     """Write HTML report, AI-ready Markdown prompt bundle, and JSON summary to out_dir."""
+    from .redactor import (
+        atomic_write_text,
+        has_control_chars,
+        has_symlink_or_reparse_ancestor,
+        is_symlink_or_reparse,
+    )
+
+    raw_out = str(out_dir)
+    if not raw_out.strip() or has_control_chars(raw_out):
+        raise ValueError("Invalid out_dir (empty or contains control characters)")
     out_path = Path(out_dir)
+    if is_symlink_or_reparse(out_path) or has_symlink_or_reparse_ancestor(out_path):
+        raise ValueError(f"Unsafe symlink/reparse output directory refused: {out_path}")
     out_path.mkdir(parents=True, exist_ok=True)
+    if is_symlink_or_reparse(out_path) or has_symlink_or_reparse_ancestor(out_path):
+        raise ValueError(f"Unsafe symlink/reparse output directory refused: {out_path}")
 
     guard = Redactor()
     safe_dict = guard.redact_obj(summary.to_dict())
 
-    json_file = out_path / "summary.json"
-    html_file = out_path / "report.html"
-    md_file = out_path / "ai_prompt_bundle.md"
-
-    with open(json_file, "w", encoding="utf-8") as fh:
-        json.dump(safe_dict, fh, indent=2, ensure_ascii=False)
+    json_file = atomic_write_text(
+        out_path / "summary.json",
+        json.dumps(safe_dict, indent=2, ensure_ascii=False),
+    )
 
     html_content = render_html_report(summary, templates_dir=templates_dir)
-    with open(html_file, "w", encoding="utf-8") as fh:
-        fh.write(html_content)
+    html_file = atomic_write_text(out_path / "report.html", html_content)
 
     md_content = render_prompt_bundle(summary, templates_dir=templates_dir)
-    with open(md_file, "w", encoding="utf-8") as fh:
-        fh.write(md_content)
+    md_file = atomic_write_text(out_path / "ai_prompt_bundle.md", md_content)
 
-    sarif_file = out_path / "triage.sarif.json"
     sarif_obj = render_sarif_report(summary)
-    with open(sarif_file, "w", encoding="utf-8") as fh:
-        json.dump(sarif_obj, fh, indent=2, ensure_ascii=False)
+    sarif_file = atomic_write_text(
+        out_path / "triage.sarif.json",
+        json.dumps(sarif_obj, indent=2, ensure_ascii=False),
+    )
 
     return {
         "json": json_file,
@@ -272,7 +301,7 @@ def render_sarif_report(summary: AnalysisSummary) -> Dict[str, Any]:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": guard.redact(default_uri)},
+                            "artifactLocation": {"uri": guard.redact(default_uri).replace("\\", "/")},
                         }
                     }
                 ],

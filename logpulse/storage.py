@@ -47,11 +47,37 @@ class SummaryStore:
     """Thread-safe SQLite WAL persistence layer using parameterized queries."""
 
     def __init__(self, db_path: Path) -> None:
-        self.db_path = Path(db_path)
+        from .redactor import has_control_chars, has_symlink_or_reparse_ancestor, is_symlink_or_reparse
+
+        raw_db = str(db_path)
+        if not raw_db.strip() or has_control_chars(raw_db):
+            raise ValueError("Invalid database path (empty or contains control characters)")
+        candidate = Path(db_path)
+        if (
+            is_symlink_or_reparse(candidate)
+            or is_symlink_or_reparse(candidate.parent)
+            or has_symlink_or_reparse_ancestor(candidate)
+        ):
+            raise ValueError(f"Unsafe symlink/reparse database path refused: {candidate}")
+        self.db_path = candidate
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if (
+            is_symlink_or_reparse(self.db_path)
+            or is_symlink_or_reparse(self.db_path.parent)
+            or has_symlink_or_reparse_ancestor(self.db_path)
+        ):
+            raise ValueError(f"Unsafe symlink/reparse database path refused: {self.db_path}")
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
+        from .redactor import has_symlink_or_reparse_ancestor, is_symlink_or_reparse
+
+        if (
+            is_symlink_or_reparse(self.db_path)
+            or is_symlink_or_reparse(self.db_path.parent)
+            or has_symlink_or_reparse_ancestor(self.db_path)
+        ):
+            raise ValueError(f"Unsafe symlink/reparse database path refused: {self.db_path}")
         conn = sqlite3.connect(str(self.db_path), timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0)
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={int(SQLITE_BUSY_TIMEOUT_MS)};")
@@ -123,6 +149,8 @@ class SummaryStore:
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a full persisted run summary by run_id."""
+        if not isinstance(run_id, str) or not run_id.strip():
+            return None
         conn = self._connect()
         try:
             row = conn.execute(

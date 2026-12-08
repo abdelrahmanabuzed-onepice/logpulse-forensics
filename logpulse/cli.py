@@ -40,14 +40,10 @@ def _parse_extensions(raw: str) -> Tuple[str, ...]:
 
 
 def _is_symlink_or_reparse(path: Path) -> bool:
-    """Return True if path is a symlink or a Windows NTFS reparse point / junction."""
-    if path.is_symlink():
-        return True
-    try:
-        attrs = getattr(path.lstat(), "st_file_attributes", 0)
-        return bool(attrs & 0x400)
-    except OSError:
-        return False
+    """Return True if path or any ancestor directory is a symlink or NTFS junction/mount."""
+    from .redactor import has_symlink_or_reparse_ancestor, is_symlink_or_reparse
+
+    return is_symlink_or_reparse(path) or has_symlink_or_reparse_ancestor(path)
 
 
 def resolve_input_paths(
@@ -62,10 +58,10 @@ def resolve_input_paths(
 
     for raw in raw_paths:
         p = Path(raw)
-        if not p.exists():
-            raise FileNotFoundError(f"log path not found: {p}")
         if _is_symlink_or_reparse(p):
             continue
+        if not p.exists():
+            raise FileNotFoundError(f"log path not found: {p}")
         if p.is_file():
             rp = p.resolve()
             if rp not in seen:
@@ -98,6 +94,24 @@ def resolve_input_paths(
         raise FileNotFoundError(f"unsupported path type: {p}")
 
     return resolved
+
+
+def _safe_print(text: str) -> None:
+    """Print text cleanly on UTF-8 terminals while avoiding cp1252/cp437 console crashes."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(text.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
+def _safe_print_json(payload: object) -> None:
+    """Print JSON with ensure_ascii=False on UTF-8 consoles and ASCII fallback on narrow locales."""
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(json.dumps(payload, indent=2, ensure_ascii=True))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -158,17 +172,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_analyze(args: argparse.Namespace) -> int:
-    if args.burst_window <= 0 or args.burst_threshold <= 0:
+    if isinstance(args.burst_window, bool) or args.burst_window <= 0 or isinstance(args.burst_threshold, bool) or args.burst_threshold <= 0:
         print("Error: --burst-window and --burst-threshold must be positive integers.", file=sys.stderr)
         return 2
-    if args.auth_window <= 0 or args.auth_threshold <= 0:
+    if isinstance(args.auth_window, bool) or args.auth_window <= 0 or isinstance(args.auth_threshold, bool) or args.auth_threshold <= 0:
         print("Error: --auth-window and --auth-threshold must be positive integers.", file=sys.stderr)
         return 2
-    if args.probe_window <= 0 or args.probe_threshold <= 0:
+    if isinstance(args.probe_window, bool) or args.probe_window <= 0 or isinstance(args.probe_threshold, bool) or args.probe_threshold <= 0:
         print("Error: --probe-window and --probe-threshold must be positive integers.", file=sys.stderr)
         return 2
-    if not math.isfinite(args.latency_ms) or args.latency_ms < 0:
+    if isinstance(args.latency_ms, bool) or not math.isfinite(args.latency_ms) or args.latency_ms < 0:
         print("Error: --latency-ms must be a finite non-negative number.", file=sys.stderr)
+        return 2
+    if not str(args.out_dir).strip() or any(ord(c) < 32 or ord(c) == 127 for c in str(args.out_dir)):
+        print("Error: --out-dir is invalid (empty or contains control characters).", file=sys.stderr)
+        return 2
+    out_dir_candidate = Path(args.out_dir)
+    if _is_symlink_or_reparse(out_dir_candidate):
+        print(Redactor().redact(f"Error: unsafe symlink/reparse --out-dir refused: {out_dir_candidate}"), file=sys.stderr)
         return 2
 
     extensions = _parse_extensions(args.extensions)
@@ -199,7 +220,11 @@ def _run_analyze(args: argparse.Namespace) -> int:
     summary = analyze_paths(input_paths, config=cfg)
 
     out_dir = Path(args.out_dir)
-    outputs = export_bundle(summary, out_dir=out_dir)
+    try:
+        outputs = export_bundle(summary, out_dir=out_dir)
+    except (ValueError, OSError) as exc:
+        print(Redactor().redact(f"Error exporting report bundle: {exc}"), file=sys.stderr)
+        return 2
 
     db_arg = args.db
     if db_arg is None:
@@ -213,38 +238,53 @@ def _run_analyze(args: argparse.Namespace) -> int:
         db_path = Path(db_arg)
 
     if db_path is not None:
-        store = SummaryStore(db_path)
-        store.save_summary(summary)
+        try:
+            store = SummaryStore(db_path)
+            store.save_summary(summary)
+        except (ValueError, OSError) as exc:
+            print(Redactor().redact(f"Error saving run history: {exc}"), file=sys.stderr)
+            return 2
 
     if args.json_stdout:
         safe_payload = Redactor().redact_obj(summary.to_dict())
-        print(json.dumps(safe_payload, indent=2, ensure_ascii=False))
+        _safe_print_json(safe_payload)
     else:
-        print(f"[{APP_NAME}] Run {summary.run_id} completed")
-        print(f"  Lines: total={summary.total_lines}, parsed={summary.parsed_lines}, skipped={summary.skipped_lines}")
-        print(f"  Anomalies: {len(summary.anomalies)}")
-        print(f"  HTML Report: {outputs['html']}")
-        print(f"  AI Bundle:   {outputs['markdown']}")
-        print(f"  JSON:        {outputs['json']}")
-        print(f"  SARIF 2.1.0: {outputs['sarif']}")
+        _safe_print(f"[{APP_NAME}] Run {summary.run_id} completed")
+        _safe_print(f"  Lines: total={summary.total_lines}, parsed={summary.parsed_lines}, skipped={summary.skipped_lines}")
+        _safe_print(f"  Anomalies: {len(summary.anomalies)}")
+        _safe_print(f"  HTML Report: {outputs['html']}")
+        _safe_print(f"  AI Bundle:   {outputs['markdown']}")
+        _safe_print(f"  JSON:        {outputs['json']}")
+        _safe_print(f"  SARIF 2.1.0: {outputs['sarif']}")
         if db_path is not None:
-            print(f"  SQLite WAL:  {db_path}")
+            _safe_print(f"  SQLite WAL:  {db_path}")
     if args.fail_on_anomalies and summary.anomalies:
         return 3
     return 0
 
 
 def _run_history(args: argparse.Namespace) -> int:
-    if args.limit <= 0:
+    if isinstance(args.limit, bool) or args.limit <= 0:
         print("Error: --limit must be a positive integer.", file=sys.stderr)
         return 2
+    raw_db = str(args.db)
+    if not raw_db.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw_db):
+        print("Error: --db is invalid (empty or contains control characters).", file=sys.stderr)
+        return 2
     db_path = Path(args.db)
+    if _is_symlink_or_reparse(db_path):
+        print(Redactor().redact(f"Error: unsafe database path refused: {db_path}"), file=sys.stderr)
+        return 2
     if not db_path.exists():
         print(Redactor().redact(f"Error: database not found: {db_path}"), file=sys.stderr)
         return 2
-    store = SummaryStore(db_path)
-    runs = store.list_runs(limit=args.limit)
-    print(json.dumps(runs, indent=2, ensure_ascii=False))
+    try:
+        store = SummaryStore(db_path)
+        runs = store.list_runs(limit=args.limit)
+    except (ValueError, OSError) as exc:
+        print(Redactor().redact(f"Error reading run history: {exc}"), file=sys.stderr)
+        return 2
+    _safe_print_json(runs)
     return 0
 
 
